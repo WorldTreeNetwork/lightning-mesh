@@ -10,7 +10,7 @@ mjolnir-mesh = { path = "../mjolnir-mesh" }
 
 iroh = { workspace = true }
 iroh-gossip = { workspace = true }
-iroh-mdns-address-lookup = "0.4"
+iroh-mdns-address-lookup = "0.6"
 
 tokio = { workspace = true }
 

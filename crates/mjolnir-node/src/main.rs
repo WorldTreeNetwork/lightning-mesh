@@ -28,8 +28,7 @@ use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
-use iroh_gossip::Gossip;
-use iroh_gossip::api::{ApiError, Event};
+use iroh_gossip::{Error as GossipError, Event, Gossip};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use mjolnir_mesh::crdt::gossip::GossipMessage;
 use mjolnir_mesh::crdt::sync::decode;
@@ -377,7 +376,7 @@ async fn run_listen(secret: SecretKey, cli: &Cli, capture: &Capture) -> Result<(
 }
 
 async fn observe(
-    mut mesh: impl futures_lite::Stream<Item = Result<Event, ApiError>> + Unpin,
+    mut mesh: impl futures_lite::Stream<Item = Result<Event, GossipError>> + Unpin,
     json_output: bool,
     bootstrap_count: usize,
     capture: &Capture,
@@ -449,6 +448,9 @@ async fn observe(
                     }
                 }
             },
+            _ => {
+                warn!("observer ignored an unrecognized gossip event");
+            }
         }
     };
     if json_output {
