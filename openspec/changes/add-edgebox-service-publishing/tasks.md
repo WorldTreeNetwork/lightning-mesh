@@ -1,8 +1,8 @@
 # Tasks
 
-- [ ] Add explicit publisher and key-init CLI paths, validate the single-service config, and retain observer CLI compatibility. Test missing, corrupt, concurrent-init and restart cases.
-- [ ] Implement the local TCP check and bounded challenge/claim loop. Test the canonical signing bytes against the router verifier, successful renewal, omitted/retained app markers, timeout after submission, backoff and shutdown.
-- [ ] Exercise the real HTTP/spool/ingest contract in integration tests. Include a lost name conflict and a 200 response with no subsequent matching publication. Check human and machine-readable outcomes without exposing the signing secret.
-- [ ] Provide Raspberry Pi Linux install and systemd instructions with a persistent state directory, unprivileged service account, explicit key initialization, and a stable address. Document start, stop, logs and independent observer checks.
-- [ ] Correct the publishing guidance about omitted IP against the actual router behavior. Verify the documented config and commands on a clean installation.
-- [ ] Record field evidence from AP3000, m3000 and the SSD-backed EdgeBox: observed owner, directory and DNS target, client response, stale-name fade and recovery, and repeat after Pi reboot. Mark hardware acceptance outstanding until actually exercised.
+- [ ] Compare the service-v2 and leased-name receive, merge, replay and projection paths; specify owner identity, signed fields, wire encoding, refresh/expiry, restart, withdrawal, conflict arbitration and rollout in the design before activation.
+- [ ] Fresh advise after preparation
+- [ ] Implement the reviewed codec and receiver rules with fixtures covering forwarding, changed fields, duplicates, stale and out-of-order records, partition/rejoin, competing owners, legacy collisions and mixed versions.
+- [ ] Add the explicit publisher role with safe key provisioning, local service health, peer bootstrap, bounded renewals and operator/agent diagnostics; preserve passive observer behavior and decode the selected record there.
+- [ ] Exercise real gossip endpoints and the router projection; distinguish local send, remote acceptance and reachable service. Verify DNS, Services and Apps agree with the winning record.
+- [ ] Supply an unprivileged Raspberry Pi boot recipe. On authorized hardware record opposite-AP reachability, full owner, DNS/directory and actual client response, then stale fade and same-owner recovery after reboot.

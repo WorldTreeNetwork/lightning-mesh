@@ -1,50 +1,39 @@
 ## ADDED Requirements
 
-### Requirement: Opt-in, durable service identity
+### Requirement: Explicit, direct publication
 
-The publisher SHALL run only on explicit invocation, with one validated service configuration and a persistent Ed25519 application key. Explicit initialization SHALL create the key with owner-only access on Unix and refuse to overwrite it. Missing, corrupt or unsafe key material SHALL cause startup to fail with an actionable diagnostic. The observer’s identity and application key have independent lifecycles.
+The publisher SHALL originate records for its configured service on the gossip overlay under a durable owner identity. A node running only the observer SHALL originate no service records. Publication SHALL work without submitting an HTTP name claim.
 
-#### Scenario: Restart with the same service
+#### Scenario: Start with one reachable gossip peer
+- GIVEN a healthy Pi-hosted service and a reachable bootstrap peer
+- WHEN the operator starts publishing
+- THEN an independent peer receives the Pi-originated record and a compatible router can project the advertised target.
+- WHEN peers are unavailable
+- THEN the operator can distinguish disconnection from successful delivery.
 
-- GIVEN an initialized key and a valid service configuration
-- WHEN the machine reboots and starts the publisher
-- THEN it renews the same name using the same public key without operator intervention.
-- WHEN the configured key is missing or invalid
-- THEN the command exits unsuccessfully before making a claim and leaves existing key material intact.
+### Requirement: Verified ownership, freshness and convergence
 
-### Requirement: Router-mediated signed renewal
+Before implementation the reviewed contract SHALL define verifiable ownership, signed coverage, ordering, freshness and namespace arbitration. Receivers SHALL enforce that contract before accepting records into discoverable state. Replay, forwarding and relay of another owner's record SHALL convey no new publishing authority.
 
-For a service accepting TCP connections at the configured local address and port, the publisher SHALL fetch a fresh challenge from the configured LAN gateway and POST to that same gateway’s name-claim endpoint. It SHALL sign the UTF-8 bytes of `mjolnir-name-claim:v1\n<challenge>\n<name>\n<decimal-port>` with literal LF separators and no trailing newline. Each submission SHALL send lowercase hex public key and signature, the challenge, name, port, explicit IP, scheme, and the configured app marker when enabled. The v1 signature covers the challenge, name and port. The ingesting router checks it; the address, scheme and marker are outside that signature.
+#### Scenario: Renew, stop and restart
+- GIVEN an accepted service under a durable key
+- WHEN its owner renews while healthy, stops renewing, then restarts
+- THEN it stays visible through healthy renewals, fades within the agreed window, and can resume under the same identity subject to the agreed reclaim rule.
+- WHEN an old record is replayed
+- THEN it cannot extend freshness or reverse a newer accepted owner decision.
 
-#### Scenario: Publish and renew across a temporary outage
+#### Scenario: Competing owners and mixed versions
+- GIVEN two publishers claiming the same name, or a collision with an existing publication path
+- WHEN compatible routers receive the same records in different orders and reconnect after a partition
+- THEN their DNS and directory agree on the reviewed outcome, and the operator can identify a lost claim.
+- THEN legacy readers and existing HTTP and router-owned publishers retain their documented behavior under the reviewed compatibility policy.
 
-- GIVEN a valid local service, the publisher attempts a claim at startup and renews every 30 seconds while healthy.
-- WHEN the gateway is unavailable or a submission outcome is uncertain
-- THEN attempts have finite timeouts, retries are bounded in rate, and the next attempt obtains a fresh challenge with the same key and service metadata.
-- WHEN an operator stops the publisher or the service stops accepting connections
-- THEN it sends no further renewals while stopped or unhealthy; after 90 seconds without renewal, the router’s freshness filter can hide the listing. Ownership may persist for the existing one-hour lease.
-- WHEN connectivity and service health return
-- THEN renewal resumes. The publisher never chooses another name or creates another key to resolve a conflict.
+### Requirement: Cross-AP service access
 
-### Requirement: Observable submission and independent confirmation
+A compatible router SHALL project the accepted web service into the existing hello.mesh visitor surface with its advertised address, port, scheme and optional app path.
 
-The publisher SHALL report the name, public key, target and outcome in operator-readable output and a documented machine-readable mode. It SHALL distinguish local configuration or health failures, gateway failures and a queued claim. Logs SHALL omit private key material. A successful HTTP response acknowledges that hello.mesh spooled the claim. The router applies ownership rules asynchronously.
-
-#### Scenario: Another key already holds the name
-
-- GIVEN an unexpired lease held by another key
-- WHEN the HTTP handler accepts a competing request into the spool
-- THEN the publisher reports submission only. Acceptance tests verify the winning owner via the full public key on the observed lease and check the projected address independently; a matching name alone is insufficient.
-
-### Requirement: Discover and open the hosted service
-
-The publisher SHALL interoperate with existing leased-name DNS, directory and mini-app projection. The field acceptance path SHALL include a real request from a client on the other AP.
-
-#### Scenario: Open a Pi-hosted app after reboot
-
-- GIVEN the Pi serves a recognizable response on the AP3000 LAN and a client is associated with the m3000
-- WHEN the publisher renews the claim
-- THEN an independent observer can see a matching `LeasedNamePublish`, the other router resolves the name to the Pi, and its hello.mesh lists the configured target.
-- THEN a client opens the listing and receives the expected response from the Pi.
-- WHEN the Pi reboots
-- THEN the journey succeeds again with the same name and public key. Exercise **Services** for an ordinary web service and **Apps** with the configured path for a marked mini-app.
+#### Scenario: A visitor opens the EdgeBox application
+- GIVEN the Pi is behind the AP3000 and its address and port are reachable from a client on the m3000
+- WHEN the Pi publishes
+- THEN the observer reports the owner and record, the m3000 resolves and lists the expected target, and opening it returns the Pi application's recognizable response.
+- THEN the same checks succeed after Pi reboot with the same owner and name. Cover an ordinary service and a marked mini-app.

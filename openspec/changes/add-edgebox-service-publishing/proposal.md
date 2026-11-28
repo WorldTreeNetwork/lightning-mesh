@@ -1,49 +1,37 @@
-# Publish one EdgeBox service
+# Publish one EdgeBox service over mesh gossip
 
 > **PENDING**
 
 ## Why
 
-A Raspberry Pi on an AP’s LAN already serves an application. Give its operator a way to advertise that application under a stable name and recover after a reboot. A visitor on the other AP should be able to find it in hello.mesh and open it. Today an operator can SSH into a router and publish on the device’s behalf. This change gives the service its own persistent app key and uses the existing router HTTP API.
+The EdgeBox should participate as a mesh peer in its own right. An operator starts a publisher on the Pi. It connects to a gossip neighbor and originates records for one local service. Routers receive, validate and project those records. A visitor on the opposite AP discovers the service in hello.mesh and opens the application hosted on the Pi.
 
-## What belongs in #8
+## Contribution disposition
 
-Ship one vertical slice: an opt-in publisher command, a single-service configuration, a boot recipe for the Pi, and evidence from a second AP. The client runs on an ordinary laptop for development. The only new capability is `edgebox-service-publishing`. The protocol, router software, observer stream and visitor UI already exist.
+- Reuse the merged observer’s iroh endpoint, persisted identity handling, peer tickets and topic subscription where suitable. Keep publishing an explicit CLI role. Passive observation stays independently usable for diagnosis.
+- Keep the prototype’s portable participant and periodic announcement ideas. Limit outbound application state to the configured service and any ownership or freshness evidence the reviewed protocol needs.
+- Retain persistent identity across reboot. Persist only the additional owner state the chosen ordering rules require.
+- Leave the generic replicated books, local DNS server, router liveness emulation and control socket in the prototype. Existing routers already serve DNS and the directory. The old prototype lacked a local publish operation and neither its synthesized endpoint list nor its state reload met the field goal.
 
-| Contribution | Disposition |
-| --- | --- |
-| Portable CLI, explicit role, persistent identity | Keep the interaction model. Add an explicit publisher subcommand to the merged CLI. Use a separate app signing key per service. |
-| Periodic participation and restart persistence | Rework as renewal of the one configured lease. Persist the service configuration and key. Reconstruct requests after restart. |
-| Mesh topic listener, address tickets and event decoding | Already landed in #12. Use it independently to observe the router’s `LeasedNamePublish` events. |
-| Replicated books, disk snapshots, anti-entropy, node beacons, local DNS and control API | Leave with the prototype. The existing router owns these responsibilities. The old control API could list services but lacked a publish command, its address broadcast could be empty, and its spool did not restore service state. |
-| Direct laptop/Pi gossip publishing | Defer until a use case requires operation without an ingesting router. That change would need an ownership, verification, refresh and conflict model for direct writes. |
+## Protocol decisions before implementation
 
-[Original prototype](https://github.com/WorldTreeNetwork/lightning-mesh/tree/461826fc6b8052553596fc8cfc889fae62f3b276/crates/mjolnir-node) · [Merged observer](https://github.com/WorldTreeNetwork/lightning-mesh/pull/12) · [Existing publishing contract](../../../docs/deploy/mesh-app-publishing.md)
+Current meshd applies incoming service and leased-name messages; the immediate gossip neighbor can be a forwarder. The v1 HTTP name-claim signature covers a router challenge, name and port. It leaves the address, scheme, app metadata and renewal clocks outside that signature. Simply emitting a legacy leased-name record from the Pi would bypass the HTTP ingress assumptions. The review must decide:
+
+| Decision | Recommended starting point | Evidence needed for acceptance |
+|---|---|---|
+| Ownership | A persistent service owner signs the record; every consuming router verifies before applying it. Specify how the service key relates to the iroh node identity. | Forwarding preserves verification. A different peer or changed destination cannot acquire the owner's authority. Specify canonical signed fields, domain, key lifecycle and reserved labels. |
+| Refresh and stop | Renew only while the configured local service is healthy. Define signed ordering and bounded freshness independent of delivery time. Start with lease expiry for abrupt loss. | Choose cadence, freshness and ownership retention; specify clock skew, duplicate/reordered renewals, delayed replay after expiry, durable restart state, and whether an explicit signed withdrawal is necessary. |
+| Conflicts | Define deterministic arbitration for distinct keys and same-owner updates. Preserve the winning record across partitions, reordering and restarts. | Specify tie-break and reclaim rules, conflicts with existing router-owned and HTTP-leased names, DNS/directory precedence and how an operator discovers a loss. |
+| Compatibility | Evaluate a separately identifiable signed record against safe reuse of an existing variant. Preserve existing postcard discriminants and legacy publication paths. | Demonstrate old/new reader behavior, receiver deployment prerequisites and identical DNS/directory results on participating routers. A wire receipt alone cannot establish projection. |
+
+The transport direction is decided. These protocol choices are proposals for review. The source references are [meshd receive and projection](../../../crates/mjolnir-mesh/src/bin/mjolnir-meshd.rs), [leased-name merge](../../../crates/mjolnir-mesh/src/crdt/leased_name.rs), [HTTP ingress](../../../crates/mjolnir-hello/src/routes.rs), and the [original contribution](https://github.com/WorldTreeNetwork/lightning-mesh/tree/461826fc6b8052553596fc8cfc889fae62f3b276/crates/mjolnir-node).
 
 ## User journey and surfaces
 
-An operator starts the app on the EdgeBox, provisions a key once, configures the gateway and service, and enables the publisher. For example, the proposed command is `mjolnir-node publish --config /etc/lightning-mesh/publisher.toml`. It runs in the foreground under systemd on the Pi or directly in a laptop terminal. Its output is available to operators and agents.
+The proposed terminal entry point is `mjolnir-node publish --config <file>`, suitable for a laptop or a systemd unit on the Pi. Configuration supplies a bootstrap peer/ticket, key location, one service name, its routable address and port, scheme and optional mini-app entry path. Progress distinguishes neighbor connectivity, local broadcast, an independently observed record and verified client reachability. With zero peers the operator can see the disconnected state. The command never claims remote success on local send alone.
 
-A visitor on the m3000 opens hello.mesh. A plain web service appears under **Services**. An explicitly marked mini-app appears under **Apps** with its configured entry path. Opening it must reach the Pi attached to the AP3000. The publisher only advertises an address; ordinary mesh routing must already reach it. When the app stops listening, renewals stop and the listing fades. Restarting the app and publisher restores it under the same key.
+The AP3000 and m3000 run compatible receiver software if the contract requires it. The visitor uses the existing **Services** or **Apps** surface on hello.mesh. The observer can independently decode the selected publication record. No new Lightning Admin screen, HTTP registration fallback, multi-service management or general-purpose CRDT replica is part of this change.
 
-## Proposed first configuration
+## Impact
 
-```toml
-gateway = "http://10.42.7.1"
-key_file = "/var/lib/lightning-mesh/publisher/wiki.key"
-name = "wiki"
-ip = "10.42.7.42"
-port = 8080
-scheme = "http"
-# Optional. Omit the table for a plain service.
-[app]
-path = "/wiki"
-```
-
-Addresses are examples. Use a stable, mesh-routable address assigned to the Pi for this first deployment. On startup validate the gateway URL, name, scheme, IP, port and optional app marker before issuing a claim. Use the existing name and marker validation rules. Provision the key with the proposed command `mjolnir-node publish init-key --config /etc/lightning-mesh/publisher.toml`. It creates the key exclusively and refuses to overwrite an existing file. Normal startup requires that key.
-
-## Impact and boundaries
-
-Implementation is confined to the publisher, its packaging and operator documentation. No change to the wire format, DNS, hello.mesh or guild membership is proposed. One configured name and key per instance fits the router’s one-live-name-per-key rule. Multi-service inventory, automatic DHCP roaming, Lightning Admin controls and a general-purpose gossip writer are separate product decisions. The storage-node roadmap’s signed management UI remains a later integration. Browser identity work in bead `mjolnir-mesh-8tk` remains independent.
-
-Preparation: revised after #12 merged. The source of truth for ingress is `submit_name_claim` in [hello routes](../../../crates/mjolnir-hello/src/routes.rs), followed by `ingest_name_claim_spool` and `leased_directory_services` in [meshd](../../../crates/mjolnir-mesh/src/bin/mjolnir-meshd.rs). The current code forwards an optional request IP unchanged and drops entries lacking it at ingest, despite the operator guide describing source-address fallback. This client supplies the IP on every renewal.
+One product change covers the smallest interoperable publisher and receiver plus field acceptance. The intended capability is `edgebox-service-publishing`. Revisit the living specs touched by the chosen protocol before activation. No build, fleet rollout or Pi reboot is authorized by this steering decision.
