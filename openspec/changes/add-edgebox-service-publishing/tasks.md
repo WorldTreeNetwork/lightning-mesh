@@ -13,15 +13,25 @@
 
 ## Obligations from protocol advise (2026-11-28, contract 3a67282)
 
-Each is answered in `design.md` and the deltas. Acceptance is the fresh advise above.
+The revision addresses these in `design.md` and the deltas; the fresh readvise at `ca11f22` found the open obligations below. Acceptance is still owed.
 
-- [x] Resolve the offline Pi-to-router ingress, including ALPN isolation and the affected identity-derived-ula contract. See design “Client-LAN ingress” and the `identity-derived-ula` delta.
-- [x] Resolve the freshness and replay policy with the authorized decision-maker; reconcile the normative guarantee and add withheld-epoch, restart and lost-state scenarios. Operator decision in `steer.md`; see design “Liveness”.
-- [x] Define equal-order conflicting-record behavior and identity-file single-writer handling; cover copied-key simultaneous startup and partition/rejoin. See design “Ordering, copies and equal order”.
-- [x] Pin receiver arithmetic, persistence and capacity limits with boundary scenarios. Routers now persist nothing for this lane; see design “Liveness” and “Bounded state”.
-- [x] Replace the placeholder protocol delta with concrete requirements, reconcile legacy namespace behavior and the affected mini-app and transport specs, and settle H1 to H4. See the three deltas and design “What changed since the first design”.
+- [ ] Resolve the offline Pi-to-router ingress, including ALPN isolation and the affected identity-derived-ula contract. See design “Client-LAN ingress” and the `identity-derived-ula` delta.
+- [ ] Resolve the freshness and replay policy with the authorized decision-maker; reconcile the normative guarantee and add withheld-epoch, restart and lost-state scenarios. Operator decision in `steer.md`; see design “Liveness”.
+- [ ] Define equal-order conflicting-record behavior and identity-file single-writer handling; cover copied-key simultaneous startup and partition/rejoin. See design “Ordering, copies and equal order”.
+- [ ] Pin receiver arithmetic, persistence and capacity limits with boundary scenarios. Routers now persist nothing for this lane; see design “Liveness” and “Bounded state”.
+- [ ] Replace the placeholder protocol delta with concrete requirements, reconcile legacy namespace behavior and the affected mini-app and transport specs, and settle H1 to H4. See the three deltas and design “What changed since the first design”.
 
 ## Not owed by this change
 
 - Authorizing the fleet upgrade, the allowlist write on fleet routers, or a Pi reboot.
 - A gossiped or owner-signed allowlist, key revocation beyond allowlist removal, and shared short aliases.
+
+## Obligations from fresh readvise (2026-11-28, contract ca11f22)
+
+See `reviews/2026-11-28-readvise.md`. Keep Fresh advise after preparation open until a fresh reader accepts the reconciled contract.
+
+- [ ] R1: Record the operator's pending choice between Pi direct publication-topic gossip and Pi signing/submitting to an AP for first broadcast; reconcile steer, proposal and normative transport requirements.
+- [ ] R2: Specify and prove the offline clock/drift guarantee, including repeated delay and re-anchor cycles, candidate expiry, retained freshness and router suspend; reconcile the delay-invariance and 90-second promises.
+- [ ] R3: Put authenticated conflict detection before stale/duplicate filtering; define bounded symmetric contention state, propagation and recovery under reordered traffic and lost conflict notices; reconcile timeout versus greater-epoch recovery.
+- [ ] R4: Use a stable lifetime lock across identity-file replacement, specify durable epoch update and counter exhaustion, and test a second process starting after rename.
+- [ ] R5: Make allowlist removal detection reliable across same-size/same-mtime replacement and unreadable-file transitions, consistent with the 30-second contract.
