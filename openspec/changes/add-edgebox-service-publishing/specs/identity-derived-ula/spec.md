@@ -2,7 +2,7 @@
 
 ### Requirement: Service ingress is not the backhaul endpoint
 
-The daemon MAY run a second Iroh endpoint for client-LAN service publication, as specified by `edgebox-service-publishing`. That endpoint SHALL be a separate endpoint object with its own socket and its own protocol router. It SHALL bind only the router's own client gateway IPv4 address on `br-lan`. It SHALL NOT bind a wildcard address, the legacy ULA, a house `/128`, or any address on `br-mesh` or `mjolnir0`. It SHALL NOT enable relays, mDNS, or any other address lookup or publication. It SHALL NOT add a socket, an address candidate, or an ALPN to the backhaul endpoint, and every requirement on that endpoint in `ULA sits beside 10.254, not in iroh candidates` SHALL hold unchanged while it runs. Creating, closing, rebinding, or failing to bind the service ingress SHALL NOT close or rebind the backhaul endpoint and SHALL NOT drop its connection keys. Losing the legacy ULA SHALL close the backhaul endpoint as before and SHALL NOT by itself close the service ingress.
+The daemon MAY run a second Iroh endpoint for client-LAN service publication, as specified by `edgebox-service-publishing`. That endpoint SHALL be a separate endpoint object with its own socket, its own protocol router and its own gossip instance. It SHALL bind only the router's own client gateway IPv4 address on `br-lan`. It SHALL NOT bind a wildcard address, the legacy ULA, a house `/128`, or any address on `br-mesh` or `mjolnir0`. It SHALL NOT enable relays, mDNS, or any other address lookup or publication, and SHALL NOT initiate any connection. It SHALL serve only `mjolnir/edge-gossip/1` and SHALL NOT serve the backhaul gossip ALPN. Its gossip instance SHALL NOT subscribe to the mesh topic, and the backhaul gossip instance SHALL NOT subscribe to the service topic or accept `mjolnir/edge-gossip/1`. The two gossip instances SHALL share no topic, neighbor, peer-address or message state. It SHALL NOT add a socket, an address candidate, or an ALPN to the backhaul endpoint, and every requirement on that endpoint in `ULA sits beside 10.254, not in iroh candidates` SHALL hold unchanged while it runs. Creating, closing, rebinding, or failing to bind the service ingress SHALL NOT close or rebind the backhaul endpoint and SHALL NOT drop its connection keys. Losing the legacy ULA SHALL close the backhaul endpoint as before and SHALL NOT by itself close the service ingress.
 
 #### Scenario: Backhaul bind set is the same with the ingress running
 
@@ -22,4 +22,10 @@ The daemon MAY run a second Iroh endpoint for client-LAN service publication, as
 
 - GIVEN both endpoints are open
 - WHEN the gateway address leaves `br-lan`
-- THEN the service ingress is closed and the backhaul endpoint is unchanged
+- THEN the service ingress and its gossip instance are closed and the backhaul endpoint is unchanged
+
+#### Scenario: The two gossip instances do not meet
+
+- GIVEN both endpoints are open and each gossip instance has neighbors
+- WHEN a neighbor of the service instance sends frames for the mesh topic, or membership messages that name a backhaul peer and its address
+- THEN the service instance holds no state for the mesh topic, the ingress endpoint sends no packet toward that peer, and the backhaul instance's neighbors and messages are unchanged

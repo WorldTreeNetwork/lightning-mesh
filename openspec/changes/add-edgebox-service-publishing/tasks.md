@@ -2,14 +2,15 @@
 
 - [x] Compare the service-v2 and leased-name receive, merge, replay and projection paths; specify signed fields, DNS-safe owner qualification, duplicate-key ordering during host migration, freshness validation and mixed-fleet rollout in the design before activation.
 - [ ] Fresh advise after preparation
-- [ ] Implement the record and ingress-frame codecs and the receiver rules with fixtures: changed fields, non-canonical forms, duplicates, stale and out-of-order records, two hosts in one epoch, equal order with different bytes, partition and rejoin, migration between two transport identities, and two owners with one friendly label.
-- [ ] Implement the allowlist: file parsing, fail-closed defaults, the 64-key limit, reload, and removal that hides the service and closes its session. Add `deploy/openwrt/edge-service-keys.sh`.
-- [ ] Implement challenge and anchor liveness with injected time: no anchor means hidden, issuer-only single-use nonces, the 10-second answer limit, 30-second renewal and 90-second hide measured from the proven signing time, re-anchor and anchor expiry, epoch change, receiver restart, and the arithmetic boundaries.
-- [ ] Add the service ingress endpoint to meshd: gateway-address bind and rebind, single ALPN, client-subnet source rule, session and rate limits, pre-forward checks, verbatim broadcast, challenge relay and conflict notices. Prove the backhaul endpoint is unchanged and that each endpoint refuses the other's protocols.
+- [ ] Implement the record, `EdgeTopicMessage` and three mesh-variant codecs and the receiver classification with fixtures: changed fields, non-canonical forms, duplicates, stale and out-of-order records, conflict found before the stale filter, two hosts in one epoch in every order, latched contention, evidence broadcast and receipt, equal order with different bytes from one host, partition and rejoin, migration between two transport identities, and two owners with one friendly label.
+- [ ] Implement the allowlist: file parsing, fail-closed defaults, the 64-key and 64 KiB limits, content re-read on every poll, same-size replacement, unreadable transitions, and removal that hides the service and closes the publisher's connection. Add `deploy/openwrt/edge-service-keys.sh`.
+- [ ] Implement nonce liveness with an injected suspend-aware clock: no answered nonce means hidden, issuer-only single-use nonces, `fresh_until` equal to nonce issue time plus 90 seconds and written by nothing else, unchallenged renewals that refresh nothing, the 30-second challenge schedule with 5-second retry, epoch change, receiver restart and suspend, and the six-hour drift and delay soak.
+- [ ] Before building on them, confirm the design's implementation assumptions 1 to 5 against the pinned iroh and iroh-gossip with throwaway tests; report any that fail instead of working around them.
+- [ ] Add the service ingress to meshd: gateway-address bind and rebind, a dedicated gossip instance on one ALPN and one topic, the no-dial and source-address hooks, path watching, connection and rate limits, the ingest checks with publisher, forwarder and target kept apart, verbatim bridging, neighbor-scope challenge relay, verdicts and conflict notices. Prove the backhaul endpoint is unchanged with the positive and negative isolation tests in the design.
 - [ ] Project visible services into DNS and the directory from one predicate. Reserve the name pattern at every legacy ingress and suppress stored legacy entries of that shape. Title owner-qualified rows by label in hello.mesh.
-- [ ] Add the explicit publisher role: service-key commands, identity-file lock and epoch, health probe, ingress session with redial, nonce batching, conflict exit and progress events. Keep `listen` passive and decode both new variants there.
+- [ ] Add the explicit publisher role: service-key commands, the separate lifetime lock file, durable epoch with directory sync, counter exhaustion, health probe, service-topic join and rejoin with no inbound and no unconfigured outbound connection, swarm-scope record broadcast, nonce answering, conflict exit and progress events. Keep `listen` passive and decode the three mesh variants there.
 - [ ] Exercise real endpoints end to end, including a three-router chain whose middle node cannot decode the new variants, in both directions. Distinguish sent, accepted, projected and reachable. Verify DNS, Services and Apps agree on each owner-qualified target.
-- [ ] Supply an unprivileged Raspberry Pi boot recipe. On authorized hardware, after the operator approves the router upgrade and the key provisioning, record: the pre-upgrade check for legacy names of the reserved shape, opposite-AP reachability with an actual client response, the far AP's own answered challenge, hide after publisher stop, hide after far-router restart until re-anchored, same-name recovery after Pi reboot, and key removal on one router.
+- [ ] Supply an unprivileged Raspberry Pi boot recipe. On authorized hardware, after the operator approves the router upgrade and the key provisioning, record: the pre-upgrade check for legacy names of the reserved shape, opposite-AP reachability with an actual client response, the far AP's own answered nonce, a capture showing no mesh-topic traffic and no out-of-subnet packet on the ingress port, hide after publisher stop, hide after far-router restart until answered again, same-name recovery after Pi reboot, and key removal on one router.
 
 ## Obligations from protocol advise (2026-11-28, contract 3a67282)
 
@@ -25,13 +26,21 @@ The revision addresses these in `design.md` and the deltas; the fresh readvise a
 
 - Authorizing the fleet upgrade, the allowlist write on fleet routers, or a Pi reboot.
 - A gossiped or owner-signed allowlist, key revocation beyond allowlist removal, and shared short aliases.
+- Admission control for who may join the service topic on the client LAN. The design lists the consequence under Residuals and raises it as an open question.
 
 ## Obligations from fresh readvise (2026-11-28, contract ca11f22)
 
 See `reviews/2026-11-28-readvise.md`. Keep Fresh advise after preparation open until a fresh reader accepts the reconciled contract.
 
+The third design revision responds to each item below. The boxes stay open: a response is not an acceptance, and only a fresh reader can close them.
+
 - [ ] R1: Record the operator's pending choice between Pi direct publication-topic gossip and Pi signing/submitting to an AP for first broadcast; reconcile steer, proposal and normative transport requirements.
+  - Response: the operator chose Pi-first gossip on an isolated service topic (`steer.md`, “First broadcast”, `47572a7`). See design “Service topic” and “Three roles”, and the requirements `Explicit, direct publication`, `Isolated service topic on the client LAN` and `Publisher, forwarder and target stay distinct`. Isolation was checked against the pinned iroh sources (design findings S1 to S12); one hole was found and closed (S7, S8).
 - [ ] R2: Specify and prove the offline clock/drift guarantee, including repeated delay and re-anchor cycles, candidate expiry, retained freshness and router suspend; reconcile the delay-invariance and 90-second promises.
+  - Response: anchors, `run_ms` and extrapolation are removed. `fresh_until` is the issue time of the router's own answered nonce plus 90 seconds on a suspend-aware clock, and nothing else writes it. See design “Liveness” and the requirement `Liveness comes only from an answered local challenge`.
 - [ ] R3: Put authenticated conflict detection before stale/duplicate filtering; define bounded symmetric contention state, propagation and recovery under reordered traffic and lost conflict notices; reconcile timeout versus greater-epoch recovery.
+  - Response: classification precedes the stale filter; contention latches until a greater epoch, with no timeout; routers exchange the two signed records as evidence; notices repeat on every record; one host's equal order is a byte-ordered tie, not a conflict. See design “Ordering, copies and conflict” and the requirement `Ordering, copied keys and conflict`.
 - [ ] R4: Use a stable lifetime lock across identity-file replacement, specify durable epoch update and counter exhaustion, and test a second process starting after rename.
+  - Response: see design “Publisher” under ordering and the requirement `Single writer and durable epoch on the publisher`.
 - [ ] R5: Make allowlist removal detection reliable across same-size/same-mtime replacement and unreadable-file transitions, consistent with the 30-second contract.
+  - Response: the file content is re-read and compared on every poll. See design “Admission” and the requirement `Approved service keys`.
