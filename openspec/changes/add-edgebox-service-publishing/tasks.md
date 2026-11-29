@@ -32,15 +32,23 @@ The revision addresses these in `design.md` and the deltas; the fresh readvise a
 
 See `reviews/2026-11-28-readvise.md`. Keep Fresh advise after preparation open until a fresh reader accepts the reconciled contract.
 
-The third design revision responds to each item below. The boxes stay open: a response is not an acceptance, and only a fresh reader can close them.
+The third design revision responds to each item below. The fresh Pi-first reader resolved R1, R4 and R5 as contract obligations; R2 and R3 remain open for the follow-up findings below. Overall acceptance is still owed.
 
-- [ ] R1: Record the operator's pending choice between Pi direct publication-topic gossip and Pi signing/submitting to an AP for first broadcast; reconcile steer, proposal and normative transport requirements.
+- [x] R1: Record the operator's pending choice between Pi direct publication-topic gossip and Pi signing/submitting to an AP for first broadcast; reconcile steer, proposal and normative transport requirements.
   - Response: the operator chose Pi-first gossip on an isolated service topic (`steer.md`, “First broadcast”, `47572a7`). See design “Service topic” and “Three roles”, and the requirements `Explicit, direct publication`, `Isolated service topic on the client LAN` and `Publisher, forwarder and target stay distinct`. Isolation was checked against the pinned iroh sources (design findings S1 to S12); one hole was found and closed (S7, S8).
 - [ ] R2: Specify and prove the offline clock/drift guarantee, including repeated delay and re-anchor cycles, candidate expiry, retained freshness and router suspend; reconcile the delay-invariance and 90-second promises.
   - Response: anchors, `run_ms` and extrapolation are removed. `fresh_until` is the issue time of the router's own answered nonce plus 90 seconds on a suspend-aware clock, and nothing else writes it. See design “Liveness” and the requirement `Liveness comes only from an answered local challenge`.
 - [ ] R3: Put authenticated conflict detection before stale/duplicate filtering; define bounded symmetric contention state, propagation and recovery under reordered traffic and lost conflict notices; reconcile timeout versus greater-epoch recovery.
   - Response: classification precedes the stale filter; contention latches until a greater epoch, with no timeout; routers exchange the two signed records as evidence; notices repeat on every record; one host's equal order is a byte-ordered tie, not a conflict. See design “Ordering, copies and conflict” and the requirement `Ordering, copied keys and conflict`.
-- [ ] R4: Use a stable lifetime lock across identity-file replacement, specify durable epoch update and counter exhaustion, and test a second process starting after rename.
+- [x] R4: Use a stable lifetime lock across identity-file replacement, specify durable epoch update and counter exhaustion, and test a second process starting after rename.
   - Response: see design “Publisher” under ordering and the requirement `Single writer and durable epoch on the publisher`.
-- [ ] R5: Make allowlist removal detection reliable across same-size/same-mtime replacement and unreadable-file transitions, consistent with the 30-second contract.
+- [x] R5: Make allowlist removal detection reliable across same-size/same-mtime replacement and unreadable-file transitions, consistent with the 30-second contract.
   - Response: the file content is re-read and compared on every poll. See design “Admission” and the requirement `Approved service keys`.
+
+## Obligations from Pi-first advise (2026-11-28, contract 56fe385)
+
+See `reviews/2026-11-28-pi-first-advise.md` (send-back). R1, R4 and R5 above are resolved as contracts; Fresh advise remains open.
+
+- [ ] P1: Make conflict-evidence dissemination survive publisher shutdown and loss/rejoin, or explicitly narrow the convergence promise. Test missed initial evidence followed by both publishers stopping and a third router rejoining without new records; state the memory-only restart limit.
+- [ ] P2: Reconcile the isolation SHALLs with verified conflict-evidence export and the gossip-installed, unused address lookup. Pin the narrow exceptions and a same-LAN-conflict-to-far-router boundary test.
+- [ ] P3: Reconcile delay/batching scenarios with nonce eviction and stale-record rejection. Preserve the 90-second safety bound; test five retry nonces before a delayed answer and reversed delivery of two answer batches, including subsequent challenge recovery.

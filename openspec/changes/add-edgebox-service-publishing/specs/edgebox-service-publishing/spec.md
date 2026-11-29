@@ -40,7 +40,7 @@
 
 A router SHALL serve service publication on a dedicated Iroh endpoint bound to its own client gateway address, UDP port 49738, with a dedicated gossip instance that shares no state with the backhaul gossip instance. That endpoint SHALL serve exactly one ALPN, `mjolnir/edge-gossip/1`. It SHALL NOT serve `/iroh-gossip/1`, the tunnel protocol, the capability protocol, or any other mesh protocol, and the backhaul endpoint SHALL NOT serve `mjolnir/edge-gossip/1`. The service gossip instance SHALL subscribe to exactly one topic, the service topic `blake3("mjolnir/edge-service/v1")`, and the backhaul instance SHALL NOT subscribe to it. The ingress endpoint SHALL NOT initiate any connection. It SHALL reject, at the end of the handshake and before the gossip instance sees the connection, any connection with a path whose remote address is outside its own client `/24` or is the gateway address, and SHALL close a connection that later gains such a path. It SHALL hold at most 32 connections and at most 2 per source address, and SHALL close a connection whose peer is not the publisher of an authenticated record within 10 seconds of connecting or for 120 seconds afterwards.
 
-A router SHALL decode only `EdgeTopicMessage` from the service topic and SHALL act only on its `Record` variant. It SHALL NOT decode or apply a mesh `GossipMessage` received there. The only data that crosses from the service topic to the backhaul SHALL be a record the router has accepted under `Signed record, verified at every router`, as `EdgeServicePublish`. The only data that crosses from the backhaul to the service topic SHALL be messages the router itself writes with neighbor scope: a challenge nonce, a verdict, and a conflict notice.
+A router SHALL decode only `EdgeTopicMessage` from the service topic and SHALL act only on its `Record` variant. It SHALL NOT decode or apply a mesh `GossipMessage` received there. The ingress SHALL export only an accepted publication as `EdgeServicePublish` or a router-constructed `EdgeServiceConflict` containing independently verified evidence of contention for an approved key. Conflict evidence SHALL NOT refresh liveness. The only data that crosses from the backhaul to the service topic SHALL be messages the router itself writes with neighbor scope: a challenge nonce, a verdict, and a conflict notice.
 
 #### Scenario: A record crosses the boundary once, verified
 
@@ -183,7 +183,7 @@ A router SHALL admit a record only when its service key is listed in that router
 
 A record SHALL be the eleven-line `mjolnir-edge-service:v1` payload and an Ed25519 signature by the service key over the payload bytes as carried. The payload SHALL be canonical: a receiver rebuilds it from the parsed fields and requires byte equality. It SHALL be at most 1024 bytes. It SHALL carry no time. Its target address SHALL be a client-LAN host, `10.42.x.y` with `y` not 0, 1 or 255. The signature SHALL cover every field a router projects: service key, epoch, sequence, host node id, address, port, scheme, app path and label, and the answered nonces. The DNS name SHALL be derived from the service key and SHALL NOT be carried.
 
-Before bridging, the ingress router SHALL check, in order: the forwarder's rate limit, sizes, canonical form and field rules, allowlist, signature, publisher presence, target address, and then classification under `Ordering, copied keys and conflict`. It SHALL bridge only a record classified `accepted`, as `EdgeServicePublish` with the payload and signature bytes unchanged. For every other outcome it SHALL return the verdict and SHALL bridge nothing. A router SHALL NOT sign or alter a record. It SHALL NOT re-broadcast a record except as conflict evidence under `Ordering, copied keys and conflict`.
+Before bridging, the ingress router SHALL check, in order: the forwarder's rate limit, sizes, canonical form and field rules, allowlist, signature, publisher presence, target address, and then classification under `Ordering, copied keys and conflict`. It SHALL bridge only a record classified `accepted`, as `EdgeServicePublish` with the payload and signature bytes unchanged. For every other outcome it SHALL return the verdict without bridging the record as a publication. A contested outcome may produce a separate conflict-evidence pair. A router SHALL NOT sign or alter a record. It SHALL NOT re-broadcast a record except as conflict evidence under `Ordering, copied keys and conflict`.
 
 Every router that receives `EdgeServicePublish` from the backhaul SHALL repeat the size, canonical, allowlist and signature checks and the classification against its own state before using the record. Bridging, forwarding or relaying a record SHALL convey no authority.
 
@@ -217,7 +217,7 @@ For one service key and one host, a record SHALL be newer than another when its 
 
 A router SHALL classify a record only after it passes the format, allowlist and signature checks, and SHALL classify it before any stale or duplicate filtering, as follows. A lower epoch SHALL be `stale` and change nothing. A greater epoch SHALL be `accepted`, SHALL replace the epoch, host and record, and SHALL clear the contested flag and the key's liveness. In the held epoch, a record from a different host SHALL set the contested flag, at any sequence number. In the held epoch and from the held host, a greater order SHALL be `accepted` and replace the record, identical bytes SHALL be `duplicate`, and a lower order SHALL be `stale`; while the flag is set each of these SHALL be `contested` instead and SHALL change nothing.
 
-A contested key SHALL be hidden and SHALL stay contested until a record of a greater epoch is accepted. Contention SHALL NOT expire on a timer. When a router sets the flag, and again when it receives a further record of the contested epoch but at most once per 30 seconds per key, it SHALL broadcast `EdgeServiceConflict` on the mesh topic carrying its two evidence records and a fresh random tag. A router that receives `EdgeServiceConflict` SHALL verify and classify each carried record independently, as if each had arrived alone. The tag SHALL carry no authority.
+A contested key SHALL be hidden and SHALL stay contested until a record of a greater epoch is accepted. Contention SHALL NOT expire on a timer. On entering contention and every 30 seconds while the approved key remains contested, including when both publishers have stopped, the router SHALL broadcast `EdgeServiceConflict` on the mesh topic carrying its two evidence records and a fresh random tag. A router that receives `EdgeServiceConflict` SHALL verify and classify each carried record independently, as if each had arrived alone. The tag SHALL carry no authority. A greater accepted epoch or removal from the allowlist SHALL cancel retries for the previous epoch. A rejoined router converges given eventual evidence delivery from a holder. Restart loses local evidence; if all holders restart before delivery, contested-state recovery requires new evidence and the service remains hidden without fresh proof.
 
 An ingress router that classifies a record from its own neighbor as `contested`, or as `stale` against a held record of a greater epoch from another host, SHALL send that neighbor a conflict notice carrying the other host's signed record, every time. A publisher SHALL verify the notice's signature under its own key and, when the notice's epoch is greater than or equal to its own and its host differs, SHALL stop publishing, report `owner_conflict`, and exit with a distinct status.
 
@@ -363,8 +363,8 @@ A router SHALL issue a nonce for an approved key once at startup and once when t
 
 #### Scenario: A delayed or withheld answer earns nothing extra
 
-- GIVEN a router issued a nonce at time `t`
-- WHEN the answering record is delivered 1 second later, or held back and delivered 89 seconds later
+- GIVEN a router issued a nonce at time `t`, still retains it for the same epoch, and has no later freshness deadline
+- WHEN the answering record is classified as accepted at 1 or 89 seconds after issue
 - THEN `fresh_until` is `t` plus 90 seconds in both cases
 - WHEN it is delivered 91 seconds later
 - THEN it refreshes nothing
@@ -426,7 +426,7 @@ A router SHALL issue a challenge as an `EdgeServiceChallenge` message on the mes
 
 - GIVEN seventeen routers issue nonces within one second
 - WHEN the publisher answers
-- THEN two records at least 2 seconds apart carry the seventeen nonces and every router refreshes
+- THEN two records at least 2 seconds apart carry the seventeen nonces. A router refreshes only on an accepted answer to its own still-outstanding nonce. If the higher-sequence batch arrives first, the stale batch refreshes nothing; the affected router can recover with a later challenge and an accepted answer
 
 #### Scenario: A router that is not the ingress does not relay
 
@@ -542,3 +542,15 @@ The change SHALL append `EdgeServicePublish` at mesh gossip discriminant 16, `Ed
 - GIVEN upgraded routers with an empty allowlist and no publisher
 - WHEN the fleet runs
 - THEN no edge service is visible, nothing is bridged from any service topic, and legacy names outside the reserved pattern behave as before
+
+#### Scenario: Conflict on one service LAN persists after both publishers exit
+
+- GIVEN two LAN publishers present valid conflicting records from different hosts in one approved key's epoch, and a third router misses the initial evidence
+- WHEN both publishers exit and the third router reconnects while the ingress retains the pair
+- THEN the ingress's periodic evidence makes the third router contested upon delivery without another publisher record. Neither record in the evidence extends visibility.
+
+#### Scenario: A fifth retry evicts the oldest nonce
+
+- GIVEN a router has four outstanding nonces and issues a fifth
+- WHEN an answer to the evicted nonce arrives before its nominal deadline
+- THEN it cannot extend freshness. A later accepted answer to a retained nonce can restore visibility, bounded by that nonce's issue time plus 90 seconds.
