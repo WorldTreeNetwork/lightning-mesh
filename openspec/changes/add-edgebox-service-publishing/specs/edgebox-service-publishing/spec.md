@@ -15,18 +15,25 @@ The publisher SHALL originate records for its configured service on the gossip o
 
 Before implementation the reviewed contract SHALL define verifiable ownership, signed coverage, ordering, freshness and namespace arbitration. Receivers SHALL enforce that contract before accepting records into discoverable state. Replay, forwarding and relay of another owner's record SHALL convey no new publishing authority.
 
-#### Scenario: Renew, stop and restart
-- GIVEN an accepted service under a durable key
-- WHEN its owner renews while healthy, stops renewing, then restarts
-- THEN it stays visible through healthy renewals, fades within the agreed window, and can resume under the same identity subject to the agreed reclaim rule.
-- WHEN an old record is replayed
-- THEN it cannot extend freshness or reverse a newer accepted owner decision.
+#### Scenario: Move the wiki to a replacement Pi
+- GIVEN a wiki with a persistent service key and an owner-qualified canonical name
+- WHEN the operator stops the old publisher, transfers the service key and starts the wiki on another Pi
+- THEN the new Pi signs for the same canonical name using its new target address. Each Pi retains its own transport identity. Compatible receivers converge on the current target despite delayed old announcements.
 
-#### Scenario: Competing owners and mixed versions
-- GIVEN two publishers claiming the same name, or a collision with an existing publication path
-- WHEN compatible routers receive the same records in different orders and reconnect after a partition
-- THEN their DNS and directory agree on the reviewed outcome, and the operator can identify a lost claim.
-- THEN legacy readers and existing HTTP and router-owned publishers retain their documented behavior under the reviewed compatibility policy.
+#### Scenario: Renew, stop and recover
+- GIVEN a healthy service renewing every 30 seconds
+- WHEN 90 seconds elapse without a fresh valid renewal
+- THEN DNS and the hello.mesh directory hide the target. Clean shutdown and crashes both use this expiry behavior.
+- WHEN a peer replays the previous announcement
+- THEN it cannot restart the freshness window.
+- WHEN the owner resumes healthy publication
+- THEN a fresh renewal restores the same canonical name.
+
+#### Scenario: Two owners display the same friendly label
+- GIVEN two service keys independently publishing “Wiki”
+- WHEN compatible routers receive both records, including after reordering or a partition
+- THEN both owner-qualified names resolve to their respective targets, and hello.mesh displays both with their friendly label and distinguishable destinations.
+- THEN neither record claims a shared short alias. Existing HTTP and router-owned names retain their documented behavior.
 
 ### Requirement: Cross-AP service access
 
