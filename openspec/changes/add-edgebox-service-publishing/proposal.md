@@ -4,14 +4,14 @@
 
 ## Why
 
-The EdgeBox should publish its own service. An operator starts a publisher on the Pi. It signs announcements for one local service and hands them to its AP. Routers verify them, carry them over gossip and project them. A visitor on the opposite AP finds the service in hello.mesh and opens the application hosted on the Pi.
+The EdgeBox should publish its own service. An operator starts a publisher on the Pi. It signs announcements for one local service and makes the first gossip broadcast on an isolated service-only topic. Routers verify them, carry them over gossip and project them. A visitor on the opposite AP finds the service in hello.mesh and opens the application hosted on the Pi.
 
 ## Contribution disposition
 
 - Reuse the merged observer's iroh endpoint and persisted identity handling in `mjolnir-node`. Publishing is an explicit CLI role. Passive observation stays independently usable for diagnosis and originates nothing.
 - Keep the prototype's portable participant and periodic announcement ideas. Outbound state is the one configured service and the ownership and freshness evidence the protocol needs.
 - Keep the device identity across reboot. Persist the service key and its epoch in one file that moves with the wiki.
-- **Transport interpretation pending confirmation:** in this draft the publisher does not join a gossip topic. The operator's admission decision keeps general mesh protocols off the client LAN, so the Pi talks to a service-only ingress and its AP forwards the signed bytes.
+- The Pi joins an isolated service-publication topic. The AP bridges verified and approved records across the topic boundary.
 - Leave the generic replicated books, local DNS server, router liveness emulation and control socket in the prototype. Existing routers already serve DNS and the directory.
 
 ## Protocol decisions
@@ -20,8 +20,8 @@ Current meshd applies incoming leased-name messages from gossip without checking
 
 | Decision | Selected behavior |
 |---|---|
-| Origin | The Pi signs every announcement with the service key. No HTTP name claim. |
-| Ingress | A dedicated endpoint on the AP's client gateway address serves one publication protocol. Gossip, tunnel and capability protocols are not reachable there. The backhaul endpoint is unchanged. |
+| Origin | The Pi signs every announcement with the service key and broadcasts it on the service-only gossip topic. |
+| Ingress | A dedicated endpoint on the AP's client gateway address serves only the isolated publication topic. General mesh gossip, tunnel and capability protocols stay off this endpoint. The backhaul endpoint is unchanged. |
 | Admission | Each router admits only service keys in its own allowlist file. The wiki key is provisioned first. Removal hides the service on that router. |
 | Verification | The ingress router verifies before forwarding the bytes unchanged. Every receiving router verifies again against its own allowlist and state. |
 | Ownership | The wiki has a portable signing key. On migration the wiki keeps that key and name; each Pi keeps its own iroh identity. A greater epoch wins. Two live hosts in one epoch hide the service and both publishers stop. |
