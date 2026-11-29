@@ -7,3 +7,9 @@
 - The service signing key moves with the wiki. Each device keeps its own mesh identity.
 - The canonical name is owner-qualified. Two owners may use the friendly label “Wiki”. Shared aliases such as `wiki.mesh` are deferred.
 - Healthy publishers renew every 30 seconds. After 90 seconds without a fresh renewal, routers hide the service. Stopping the publisher simply stops renewals.
+
+## Admission and freshness after independent review
+
+- **Admission (operator).** The first release admits approved service signing keys only. Provision the wiki service public key first. Keep the client-LAN ingress dedicated to service publication. General mesh protocols stay off that ingress.
+- **Freshness (operator).** A router starting without trustworthy time keeps the wiki hidden until the live publisher answers a fresh offline challenge. A recorded announcement alone cannot establish liveness. The portable service key, 30-second renewal and 90-second expiry decisions still apply.
+- The selection resolves the policy questions in the first review. Wire details, receiver behavior and evidence for the isolation and freshness guarantees still require independent review.
