@@ -1,6 +1,6 @@
 # Publish one EdgeBox service over mesh gossip
 
-> **PENDING**
+> **ACTIVE BUILD**
 
 ## Why
 
