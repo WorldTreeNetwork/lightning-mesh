@@ -122,15 +122,16 @@ struct Cli {
     lan: bool,
 
     /// Relay server URL(s) to use (repeatable), e.g. a self-hosted relay. If
-    /// omitted, uses n0's staging relays. NOTE: iroh 0.96's "Default" points at
-    /// the flaky canary network, so we never use it. Implies internet mode.
+    /// omitted, uses WorldTree Edge (`https://edge.worldtree.network`).
+    /// `RelayMode::Default` is the n0 canary network and is never selected.
+    /// Passing this flag implies internet mode (per-peer tunnels).
     #[arg(long, global = true)]
     relay: Vec<String>,
 
-    /// Opt into internet mode (n0 relays + pkarr/DNS discovery) for the `mesh`
-    /// daemon. By default `mesh` runs in `--lan` mode (offline, mDNS, no relay),
-    /// since the deployed same-site mesh has no internet. Use this only when the
-    /// mesh must span the internet across separate sites.
+    /// Opt into internet mode (pkarr/DNS discovery and per-peer tunnels) for
+    /// the `mesh` daemon. By default `mesh` stays in LAN mode: babel on the
+    /// shared L2, mDNS, no per-peer tunnels, and the WorldTree Edge relay.
+    /// Use this when the mesh must span the internet across separate sites.
     #[arg(long, global = true)]
     internet: bool,
 
@@ -9198,9 +9199,71 @@ fn tunnel_transport_config() -> iroh::endpoint::QuicTransportConfig {
         .build()
 }
 
+/// WorldTree Edge. Same public relay as `iroh-relay.worldtree.network`.
+/// A URL-only [`RelayUrl`] enables QUIC address discovery on UDP 7842.
+const EDGE_RELAY_URL: &str = "https://edge.worldtree.network";
+
+/// Relay map for an endpoint. Empty `relays` is WorldTree Edge.
+/// `--no-relay` (and the `--lan` flag, which sets that) is [`RelayMode::Disabled`].
+/// [`RelayMode::Default`] is the n0 canary network and is never selected.
+/// [`RelayMode::Staging`] is the n0 staging network and is never selected.
+fn select_relay_mode(no_relay: bool, relays: &[String]) -> Result<RelayMode> {
+    if no_relay {
+        return Ok(RelayMode::Disabled);
+    }
+    let urls = if relays.is_empty() {
+        vec![
+            EDGE_RELAY_URL
+                .parse::<RelayUrl>()
+                .expect("https://edge.worldtree.network is a relay URL"),
+        ]
+    } else {
+        relays
+            .iter()
+            .map(|s| s.parse::<RelayUrl>())
+            .collect::<Result<Vec<_>, _>>()
+            .context("invalid --relay URL")?
+    };
+    Ok(RelayMode::custom(urls))
+}
+
+#[cfg(test)]
+mod relay_mode_tests {
+    use super::*;
+
+    #[test]
+    fn empty_relay_list_is_edge() {
+        let mode = select_relay_mode(false, &[]).unwrap();
+        let edge: RelayUrl = EDGE_RELAY_URL.parse().unwrap();
+        assert_eq!(mode, RelayMode::custom([edge]));
+        assert_ne!(mode, RelayMode::Staging);
+        assert_ne!(mode, RelayMode::Default);
+    }
+
+    #[test]
+    fn no_relay_disables_even_when_urls_are_set() {
+        let urls = vec!["https://relay.example".to_string()];
+        assert_eq!(select_relay_mode(true, &urls).unwrap(), RelayMode::Disabled);
+    }
+
+    #[test]
+    fn explicit_relay_replaces_edge() {
+        let urls = vec!["https://relay.example".to_string()];
+        let mode = select_relay_mode(false, &urls).unwrap();
+        let want: RelayUrl = "https://relay.example".parse().unwrap();
+        assert_eq!(mode, RelayMode::custom([want]));
+    }
+
+    #[test]
+    fn bad_relay_url_is_an_error() {
+        let err = select_relay_mode(false, &["not a url".into()]).unwrap_err();
+        assert!(err.to_string().contains("invalid --relay URL"));
+    }
+}
+
 /// Build an iroh endpoint with a persisted (or ephemeral) identity. Relays are
-/// on by default (they provide NAT traversal off-LAN); `--no-relay` forces
-/// direct/LAN-only, and `--bind` pins the socket address.
+/// on by default (WorldTree Edge); `--no-relay` forces direct-only, and
+/// `--bind` pins the socket address.
 async fn build_endpoint(
     secret: SecretKey,
     no_relay: bool,
@@ -9251,11 +9314,15 @@ async fn build_endpoint_with_gate(
         None
     };
     let plan = mesh_transport::bind_plan(&node, addr, house);
+    let relay_mode = select_relay_mode(no_relay, relays)?;
     if lan {
+        // Minimal preset: mDNS, no pkarr. The relay is still Edge unless
+        // `--no-relay` / `--lan` disabled it. Do not clear address lookup;
+        // house discovery is mDNS.
         return apply_bind_plan(
             Endpoint::builder(presets::Minimal)
                 .clear_ip_transports()
-                .relay_mode(RelayMode::Disabled)
+                .relay_mode(relay_mode)
                 .secret_key(secret)
                 .transport_config(tunnel_transport_config())
                 .address_lookup(MdnsAddressLookup::builder())
@@ -9267,28 +9334,13 @@ async fn build_endpoint_with_gate(
         .context("failed to bind house endpoint");
     }
 
-    let relay_mode = if no_relay {
-        RelayMode::Disabled
-    } else if !relays.is_empty() {
-        let urls = relays
-            .iter()
-            .map(|s| s.parse::<RelayUrl>())
-            .collect::<Result<Vec<_>, _>>()
-            .context("invalid --relay URL")?;
-        RelayMode::custom(urls)
-    } else {
-        // iroh 0.96's RelayMode::Default points at the flaky `iroh-canary` test
-        // network; Staging uses real n0 relays on relay.iroh.network.
-        RelayMode::Staging
-    };
-
     // N0 preset: publish to pkarr + resolve via n0 DNS (the internet path);
     // relay_mode below overrides the preset's default relay choice.
     //
     // ALSO add mDNS address lookup (the same swarm discovery used by `--lan`).
     // The N0 preset only knows pkarr+DNS, so a node whose pkarr publish fails —
     // e.g. a RouterOS container with no/limited internet egress — advertises NO
-    // direct address and is reachable only over the lossy n0 relay, even when
+    // direct address and is reachable only over the relay, even when
     // its peer sits on the same physical LAN. That relay-only path is what made
     // the two-router tunnel asymmetric (mjolnir-mesh-67h): one side's IHUs never
     // arrived, so babeld saw txcost=65535 and routed nothing. mDNS advertises +

@@ -246,12 +246,12 @@ The GET returns one record (`ip`, `port`, `signed_at_ms`, `sig`, `challenge`)
 or `404`. It does not list the book. Renew well inside 90 seconds. A quiet
 endpoint drops out of lookup.
 
-Build the app endpoint with `RelayMode::Staging` and two address lookups: this
-GET for the `10.42` socket, and pkarr/DNS for the home relay. Dial the endpoint
-id with the socket and no relay URL. iroh tries the socket first. If it does
-not answer, address lookup supplies the relay. The handshake still checks the
-endpoint key. On a client SSID with no internet the relay cannot be reached,
-and the signed socket is the only path.
+Build the app endpoint with `RelayMode::custom` of
+`https://edge.worldtree.network` (QUIC address discovery on UDP 7842). Dial
+the endpoint id with the signed socket and no relay URL. iroh tries the
+socket first. The handshake still checks the endpoint key. On a client SSID
+with no internet the relay cannot be reached, and the signed socket is the
+only path.
 
 This endpoint only authenticates the request; it never holds your key.
 Losing the key means the name fades and frees up after the lease lapses —

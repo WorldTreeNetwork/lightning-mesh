@@ -228,8 +228,11 @@ pub(super) async fn supervised_mesh(cli: Cli, secret: SecretKey) -> Result<()> {
     if let Some(bind) = cli.bind {
         anyhow::ensure!(!bind.ip().is_unspecified(), "wildcard --bind is forbidden");
     }
+    // Computed LAN (no --internet and no --relay) is the house default: shared
+    // L2, no per-peer tunnels. It does not disable the relay. Explicit --lan
+    // still implies --no-relay. An empty relay list is WorldTree Edge.
     let lan = cli.lan || !(cli.internet || !cli.relay.is_empty());
-    let no_relay = cli.no_relay || lan;
+    let no_relay = cli.no_relay || cli.lan;
     let node = secret.public().to_string();
     // Kept only for the legacy directory/inventory column, never assigned,
     // bound, dialed, claimed, or used to index a connection.

@@ -1,7 +1,7 @@
 ---
 title: Iroh Transport
 created: 2025-11-05
-updated: 2026-11-05
+updated: 2026-12-02
 type: concept
 tags: [mesh-core, iroh]
 sources: [crates/mjolnir-mesh/src/bin/mjolnir-meshd.rs, crates/mjolnir-mesh/src/tun/link.rs]
@@ -21,7 +21,7 @@ Iroh is the default transport for Lightning Mesh. It provides QUIC-based connect
 
 ## NAT Traversal
 
-`mesh` runs LAN mode unless internet mode is opted into. LAN mode uses `RelayMode::Disabled` and mDNS, with no pkarr. Internet mode uses the N0 preset, `RelayMode::Staging` (the n0 staging relays) plus hole-punching, and still adds mDNS. A wildcard bind is rejected. `build_endpoint` in `mjolnir-meshd` chooses the preset and the relay list. The embassy radios that run internet mode were switched to it; the binary does not default there.
+`mesh` runs LAN mode unless internet mode is opted into. LAN mode uses the Minimal preset and mDNS, with no pkarr and no per-peer tunnels. The relay is WorldTree Edge (`https://edge.worldtree.network`, `RelayMode::custom`) unless `--no-relay` or the `--lan` flag is set. Internet mode uses the N0 preset, the same Edge relay, hole-punching, and still adds mDNS. `RelayMode::Default` and `RelayMode::Staging` are n0 networks and are not selected. A wildcard bind is rejected. `build_endpoint` in `mjolnir-meshd` chooses the preset and the relay list. The embassy radios that run internet mode were switched to it; the binary does not default there.
 
 ## Key Derivation
 

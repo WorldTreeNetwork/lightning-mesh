@@ -356,7 +356,7 @@ ssh root@<node> 'service mjolnir-meshd diag'
 `br-lan` is a wired bench only. `mjolnir-meshd id` binds the identity ULA on
 `br-mesh` and does not require a house `/128`. `status` does not open a socket.
 
-The daemon defaults to `--lan` (offline, no relay). meshd self-assigns its
+The daemon defaults to LAN mode (shared-L2 babel, no per-peer tunnels) and the WorldTree Edge relay `https://edge.worldtree.network`. `--no-relay` or the `--lan` flag turns the relay off. UCI `mode internet` adds pkarr and per-peer tunnels. A UCI `relay` URL replaces Edge and also selects internet mode. meshd self-assigns its
 `10.254.0.0/16` backhaul address on `backhaul_iface` and pins iroh's socket to
 it, and seeds iroh's address book with every roster peer's fully derived
 address — gossip dials need no discovery lookup at all (`mjolnir-mesh-0yb.1`;

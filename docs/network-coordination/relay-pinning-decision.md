@@ -1,5 +1,13 @@
 # Decision: production n0 relays vs self-hosted relays
 
+**Revised 2026-12-02.** The empty-list default is WorldTree Edge,
+`https://edge.worldtree.network` (`RelayMode::custom`, QUIC address discovery
+UDP 7842). `RelayMode::Default` (n0 canary) and `RelayMode::Staging` are not
+selected. The house `mesh` command stays in LAN mode (shared-L2 babel, mDNS,
+no per-peer tunnels) and still uses Edge. `--no-relay` and the `--lan` flag
+disable relays. `--relay <url>` still replaces the default and still selects
+internet mode. The 2026-07-09 n0-Staging default below is historical.
+
 **Bead:** `mjolnir-mesh-e21.10` · **Status:** DECIDED 2026-07-09 — **hybrid: ship
 n0 Staging relays as the default, keep `--relay` self-hosted override first-class,
 build self-hosted relay + discovery only when a deployment demands it**
@@ -101,8 +109,10 @@ already E2E-encrypted and relay-independent) and paying only for what remains.
   confidentiality) — the basis for the bounded-exposure framing.
 - `ipv6-addressing-decision.md` (`bsa`) — sibling ethos decision, same
   "locate the real exposure, pay only for what remains" method.
-- Code: `build_endpoint` (meshd) — `RelayMode::Disabled` in `--lan`, `Staging`
-  default, `custom(--relay)` override, `Disabled` under `--no-relay`.
+- Code: `select_relay_mode` (meshd) — Edge when the list is empty,
+  `RelayMode::Disabled` under `--no-relay` or the `--lan` flag,
+  `custom(--relay)` when URLs are passed. Computed LAN mode does not disable
+  the relay.
 - Beads: `3hs` (the shipped `--relay` override), `e21` (service-mesh pass),
   `e21.5` (WoT naming) and `met` (enrollment) — the same "no implicit authority"
   thread; a **self-hosted-relay + gossiped relay discovery** follow-on bead is

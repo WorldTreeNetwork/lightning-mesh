@@ -54,7 +54,9 @@ struct Cli {
     #[arg(long, global = true)]
     lan: bool,
 
-    /// Relay server URL(s) to use (repeatable). If omitted, uses n0 staging relays.
+    /// Relay server URL(s) to use (repeatable). If omitted, uses WorldTree Edge
+    /// (`https://edge.worldtree.network`). `RelayMode::Default` and
+    /// `RelayMode::Staging` are n0 networks and are never selected.
     #[arg(long, global = true)]
     relay: Vec<String>,
 
@@ -186,10 +188,35 @@ fn write_new_secret(path: &Path, hex: &str) -> Result<()> {
     Ok(())
 }
 
+/// WorldTree Edge. Kept in step with `EDGE_RELAY_URL` in `mjolnir-meshd`.
+const EDGE_RELAY_URL: &str = "https://edge.worldtree.network";
+
+/// Empty `relays` is WorldTree Edge. `--no-relay` is [`RelayMode::Disabled`].
+fn select_relay_mode(no_relay: bool, relays: &[String]) -> Result<RelayMode> {
+    if no_relay {
+        return Ok(RelayMode::Disabled);
+    }
+    let urls = if relays.is_empty() {
+        vec![
+            EDGE_RELAY_URL
+                .parse::<RelayUrl>()
+                .expect("https://edge.worldtree.network is a relay URL"),
+        ]
+    } else {
+        relays
+            .iter()
+            .map(|s| s.parse::<RelayUrl>())
+            .collect::<Result<Vec<_>, _>>()
+            .context("invalid --relay URL")?
+    };
+    Ok(RelayMode::custom(urls))
+}
+
 /// Build an iroh Endpoint for the mesh.
 ///
-/// LAN mode: Minimal preset, no relay, mDNS lookup.
-/// Internet mode: N0 preset, relay, pkarr/DNS + mDNS.
+/// `--lan` implies `--no-relay`: Minimal preset, mDNS, relays off.
+/// Otherwise: N0 preset, pkarr/DNS + mDNS, WorldTree Edge unless `--relay`
+/// or `--no-relay` says otherwise.
 async fn build_endpoint(
     secret: SecretKey,
     no_relay: bool,
@@ -197,7 +224,6 @@ async fn build_endpoint(
     relays: &[String],
 ) -> Result<Endpoint> {
     if lan {
-        // LAN mode: no relay, mDNS for peer discovery
         Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .secret_key(secret)
@@ -206,26 +232,10 @@ async fn build_endpoint(
             .await
             .context("failed to bind LAN endpoint")
     } else {
-        let relay_mode = if no_relay {
-            RelayMode::Disabled
-        } else if !relays.is_empty() {
-            let urls = relays
-                .iter()
-                .map(|s| s.parse::<RelayUrl>())
-                .collect::<Result<Vec<_>, _>>()
-                .context("invalid --relay URL")?;
-            RelayMode::custom(urls)
-        } else {
-            // Staging relays are use1-1.staging-relay.n0.iroh.link and
-            // euc1-1.staging-relay.n0.iroh.link. RelayMode::Default is the
-            // canary network.
-            RelayMode::Staging
-        };
-
         Endpoint::builder(presets::N0)
             .secret_key(secret)
             .address_lookup(MdnsAddressLookup::builder())
-            .relay_mode(relay_mode)
+            .relay_mode(select_relay_mode(no_relay, relays)?)
             .bind()
             .await
             .context("failed to build endpoint")
@@ -598,6 +608,22 @@ mod tests {
     // ---------------------------------------------------------------------------
     // mesh_topic_id — deterministic topic hash
     // ---------------------------------------------------------------------------
+
+    #[test]
+    fn empty_relay_list_is_edge() {
+        let mode = select_relay_mode(false, &[]).unwrap();
+        let edge: RelayUrl = EDGE_RELAY_URL.parse().unwrap();
+        assert_eq!(mode, RelayMode::custom([edge]));
+        assert_ne!(mode, RelayMode::Staging);
+        assert_ne!(mode, RelayMode::Default);
+    }
+
+    #[test]
+    fn explicit_relay_replaces_edge() {
+        let mode = select_relay_mode(false, &["https://relay.example".into()]).unwrap();
+        let want: RelayUrl = "https://relay.example".parse().unwrap();
+        assert_eq!(mode, RelayMode::custom([want]));
+    }
 
     #[test]
     fn mesh_topic_id_is_deterministic() {
