@@ -7,8 +7,9 @@
 #
 # Commit-confirm pattern: snapshot -> apply -> health gate -> auto-rollback.
 #   1. snapshot uci configs, the running binary, and which wpad variant is
-#      installed; record pre-apply mesh peers + responding 10.254.x neighbours
-#      as the health baseline.
+#      installed; record pre-apply mesh peers + responding neighbour
+#      10.42.x.1 gateways as the health baseline. A legacy 10.254 next hop
+#      is not a target: SNAT makes it stop answering ICMP (50m0).
 #   2. apply idempotently from /root/mjolnir-stage (packages install from the
 #      prefetched files in stage/pkgs first, so no internet is needed mid-apply
 #      — the radio bounce takes the mesh egress down with it on mesh-fed nodes).
@@ -235,15 +236,39 @@ mesh_station_count() {
 	echo "$total"
 }
 
-# 10.254.x hosts the kernel currently knows about (babel routes / next-hops),
-# minus our own addresses — ping-filtered below into the health baseline.
+# health-gate-fn
+# Neighbour client gateways (10.42.x.1) learned on br-mesh, minus our own
+# addresses. 10.254 next hops are omitted: a leftover /16 on br-mesh is
+# SNATed and stops answering ICMP, so a good apply rolls back (50m0).
 health_candidates() {
-	local own c
-	own=$(ip -4 addr show 2>/dev/null | sed -n 's/.*inet \(10\.254\.[0-9.]*\)\/.*/\1/p')
-	ip -4 route 2>/dev/null | grep -o '10\.254\.[0-9]*\.[0-9]*' | sort -u | head -8 | while read -r c; do
-		echo "$own" | grep -qx "$c" || echo "$c"
+	local own gw dev rest prefix
+	own=$(ip -4 -o addr show 2>/dev/null | sed -n 's/.* inet \(10\.42\.[0-9.]*\)\/.*/\1/p')
+	ip -4 route 2>/dev/null | while read -r prefix rest; do
+		case "$prefix" in
+		10.42.*.0/24) ;;
+		*) continue ;;
+		esac
+		# "dev" is the first field on an onlink route, so it has no
+		# leading space. A via route has " dev " later in the line.
+		dev=
+		set -f
+		# shellcheck disable=SC2086
+		set -- $rest
+		set +f
+		while [ $# -gt 1 ]; do
+			if [ "$1" = dev ]; then
+				dev=$2
+				break
+			fi
+			shift
+		done
+		[ "$dev" = br-mesh ] || continue
+		gw=$(printf '%s\n' "$prefix" | sed 's/\.0\/24$/.1/')
+		printf '%s\n' "$own" | grep -qx "$gw" && continue
+		printf '%s\n' "$gw"
 	done
 }
+# /health-gate-fn
 
 any_target_pings() {
 	local t
@@ -643,22 +668,26 @@ if [ "$NEED_GATE" = 1 ] && [ "$HAVE_BASELINE" = 1 ]; then
 	DEADLINE=$(( $(date +%s) + HEALTH_TIMEOUT ))
 	HEALTHY=0
 	while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+		overlay_ok=1
 		if [ -n "$OWN_OVERLAY" ]; then
-			# A running mesh daemon must restore its pre-apply overlay address.
-			# L2 peering alone can succeed while br-mesh has no usable overlay.
-			if ip -4 -o addr show dev "$BACKHAUL_IFACE" 2>/dev/null | grep -q "inet $OWN_OVERLAY/"; then
-				if [ -n "${HEALTH_TARGETS# }" ]; then
-					any_target_pings && { HEALTHY=1; break; }
-				else
-					HEALTHY=1; break
-				fi
+			# A node that had a legacy 10.254 address must still have it.
+			# Deleting it is not this gate's job, and losing it means the
+			# apply moved the babel next hop out from under its neighbours.
+			ip -4 -o addr show dev "$BACKHAUL_IFACE" 2>/dev/null | grep -q "inet $OWN_OVERLAY/" || overlay_ok=0
+		fi
+		if [ "$overlay_ok" = 1 ]; then
+			if [ -n "${HEALTH_TARGETS# }" ]; then
+				# Neighbour LAN .1. This is the L3 proof. A 10.254 ping is
+				# not used here (50m0).
+				any_target_pings && { HEALTHY=1; break; }
+			elif [ "$(mesh_station_count)" -gt 0 ]; then
+				# No neighbour LAN answered before the apply. An ESTAB
+				# plink is the bar, including when the only route next hop
+				# was an unpingable 10.254.
+				HEALTHY=1; break
+			elif [ -n "$OWN_OVERLAY" ]; then
+				HEALTHY=1; break
 			fi
-		elif [ -n "${HEALTH_TARGETS# }" ]; then
-			# L3 proof: a pre-apply neighbour answers again over the new config
-			any_target_pings && { HEALTHY=1; break; }
-		elif [ "$(mesh_station_count)" -gt 0 ]; then
-			# no L3 baseline (meshd wasn't routing) — L2 peering back is the bar
-			HEALTHY=1; break
 		fi
 		sleep 5
 	done

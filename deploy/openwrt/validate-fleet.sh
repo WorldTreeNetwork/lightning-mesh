@@ -38,7 +38,7 @@ while IFS='|' read -r -u3 name addr node_id model notes _group; do
 		L=$(logread 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g")
 		echo "peer /32 claims seen: $(echo "$L" | grep "received peer subnet claim" | grep -o "cidr=10\.254\.[0-9.]*/32" | sort -u | wc -l | tr -d " ")"
 		echo "backhaul collisions:  $(echo "$L" | grep -c "collision lost" | tr -d " ")"
-		echo "babel routes:         $(ip -4 route | grep -c "via 10\.254" | tr -d " ")"
+		echo "babel routes:         $(ip -4 route | grep 'dev br-mesh' | grep -c '^10\.42\.' | tr -d ' ')"
 	' 2>/dev/null) || { echo "  UNREACHABLE"; FAIL=1; continue; }
 	echo "$out" | sed 's/^/  /'
 	echo "$out" | grep -q "backhaul: $addr/" || {

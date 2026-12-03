@@ -119,9 +119,11 @@ while IFS='|' read -r -u3 name addr node_id model notes _group; do
 	fi
 
 	# Post-check beyond the node's own health gate: it still routes the mesh.
+	# BusyBox prints babel v4-via-v6 as "dev br-mesh onlink" with no "via
+	# 10.254", so counting that token reports 0 on a healthy node (50m0).
 	routes=$(ssh -o BatchMode=yes -o ConnectTimeout=6 "root@$dial" \
-		"ip -4 route | grep -c 'via 10\.254' || true" 2>/dev/null || echo 0)
-	echo ">> $name: OK (babel routes to $routes neighbour(s))"
+		"ip -4 route | grep 'dev br-mesh' | grep -c '^10\.42\.' || true" 2>/dev/null || echo 0)
+	echo ">> $name: OK (babel routes to $routes neighbour LAN(s))"
 	UPDATED+=("$name")
 done 3< "$CONF"
 
