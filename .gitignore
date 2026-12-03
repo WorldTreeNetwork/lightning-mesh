@@ -112,3 +112,6 @@ wiki/.contributor
 .worktrees/
 .spawns/
 groups/*/inventory.json
+
+# bd gate lock (runtime, per machine)
+.beads.gate.lock
