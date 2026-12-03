@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn reclaim_babel_pidfile_removes_a_dead_pid() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("babeld.underlay.pid");
+    std::fs::write(&path, "999999\n").unwrap();
+    reclaim_babel_pidfile(&path).unwrap();
+    assert!(!path.exists());
+}
+
+#[test]
+fn physical_babel_cmdline_ignores_init_and_dead_pids() {
+    assert!(!physical_babel_cmdline(0));
+    assert!(!physical_babel_cmdline(1));
+    assert!(!physical_babel_cmdline(u32::MAX));
+}
+
 #[tokio::test]
 async fn strict_bind_clears_presets_and_never_falls_back() {
     for lan in [true, false] {

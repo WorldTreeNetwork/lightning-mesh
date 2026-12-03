@@ -4072,11 +4072,11 @@ async fn project_dhcp_roam(
     } else if state.hup_pending {
         match hup_dnsmasq() {
             Ok(n) if n > 0 => {
-                info!(path = %hosts_path.display(), pids = n, "dhcp roam: reservations changed, HUP dnsmasq");
+                info!(path = %hosts_path.display(), signaled = n, "dhcp roam: reservations changed, signaled dnsmasq");
                 state.hup_pending = false;
             }
             Ok(_) => {
-                debug!("dhcp roam: wrote hosts file but found no dnsmasq pid file; will retry")
+                debug!("dhcp roam: wrote hosts file but found no host dnsmasq pid; will retry")
             }
             Err(e) => warn!("dhcp roam: HUP dnsmasq: {e}"),
         }
@@ -4163,50 +4163,58 @@ fn parse_dnsmasq_conf(conf_file: PathBuf, text: &str) -> Option<LiveDnsmasq> {
     })
 }
 
-fn hup_dnsmasq() -> std::io::Result<usize> {
-    let mut n = 0usize;
-    let rd = match std::fs::read_dir("/var/run/dnsmasq") {
-        Ok(r) => r,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return hup_dnsmasq_pidfile(Path::new("/var/run/dnsmasq.pid"));
-        }
-        Err(e) => return Err(e),
-    };
-    for ent in rd.flatten() {
-        let path = ent.path();
-        if path.extension().is_some_and(|ext| ext == "pid")
-            || path
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy().ends_with(".pid"))
-        {
-            n += hup_dnsmasq_pidfile(&path)?;
-        }
-    }
-    Ok(n)
+/// Host pids from `pidof` output. Pid 1 is procd, which is what a jailed
+/// dnsmasq pidfile contains; never signal it.
+fn host_pids_from_pidof(text: &str) -> Vec<u32> {
+    text.split_whitespace()
+        .filter_map(|token| token.parse::<u32>().ok())
+        .filter(|pid| *pid > 1)
+        .collect()
 }
 
-fn hup_dnsmasq_pidfile(path: &Path) -> std::io::Result<usize> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Ok(0);
-    };
-    let pid = text.trim();
-    if pid.is_empty() {
-        return Ok(0);
-    }
-    match std::process::Command::new("kill")
-        .args(["-HUP", pid])
+fn hup_dnsmasq() -> std::io::Result<usize> {
+    // procd tracks the host pid. The file under /var/run/dnsmasq is the pid
+    // inside ujail, which is 1, and `kill -HUP 1` hits procd (mjolnir-mesh-fk27).
+    if let Ok(out) = std::process::Command::new("ubus")
+        .args([
+            "call",
+            "service",
+            "signal",
+            r#"{"name":"dnsmasq","signal":1}"#,
+        ])
         .output()
+        && out.status.success()
     {
-        Ok(o) if o.status.success() => Ok(1),
-        Ok(o) => {
-            warn!(
-                pid,
-                "dhcp roam: kill -HUP: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
-            Ok(0)
+        return Ok(1);
+    }
+    let out = std::process::Command::new("pidof")
+        .arg("dnsmasq")
+        .output()?;
+    let mut signaled = 0usize;
+    for pid in host_pids_from_pidof(&String::from_utf8_lossy(&out.stdout)) {
+        let ok = std::process::Command::new("kill")
+            .args(["-HUP", &pid.to_string()])
+            .status()
+            .is_ok_and(|status| status.success());
+        if ok {
+            signaled += 1;
+        } else {
+            warn!(pid, "dhcp roam: kill -HUP host dnsmasq failed");
         }
-        Err(e) => Err(e),
+    }
+    Ok(signaled)
+}
+
+#[cfg(test)]
+mod dnsmasq_hup {
+    use super::host_pids_from_pidof;
+
+    #[test]
+    fn pidof_output_never_includes_procd() {
+        assert_eq!(host_pids_from_pidof("1\n"), Vec::<u32>::new());
+        assert_eq!(host_pids_from_pidof("1"), Vec::<u32>::new());
+        assert_eq!(host_pids_from_pidof("6822 1 6810\n"), vec![6822, 6810]);
+        assert!(host_pids_from_pidof("").is_empty());
     }
 }
 
@@ -7923,6 +7931,75 @@ async fn led_status_loop(backhaul_iface: String, backhaul: Ipv6Addr) {
 #[cfg(not(target_os = "linux"))]
 async fn led_status_loop(_backhaul_iface: String, _backhaul: Ipv6Addr) {}
 
+/// Retired overlay block. Peers on this fleet still use the address as an
+/// on-link next hop, and deleting it also withdraws this node's default route.
+/// Source selection must not use it: tr3000 forwards 10.254 sourced packets
+/// toward the WAN and the reply is lost (mjolnir-mesh-smui).
+fn is_legacy_overlay_v4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    octets[0] == 10 && octets[1] == 254
+}
+
+/// Postrouting NAT so locally generated traffic that picked a 10.254 source
+/// leaves as the client-LAN gateway. Forwarded client traffic is unchanged.
+fn legacy_source_nat_nft(lan: Ipv4Addr) -> String {
+    format!(
+        "table ip mjolnir_src\n\
+         delete table ip mjolnir_src\n\
+         table ip mjolnir_src {{\n\
+         \tchain post {{\n\
+         \t\ttype nat hook postrouting priority 100; policy accept;\n\
+         \t\tip saddr 10.254.0.0/16 snat to {lan}\n\
+         \t}}\n\
+         }}\n"
+    )
+}
+
+fn primary_ipv4(iface: &str) -> Option<Ipv4Addr> {
+    let out = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show", "dev", iface])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    for token in text.split_whitespace() {
+        let Some((addr, _)) = token.split_once('/') else {
+            continue;
+        };
+        let Ok(ip) = addr.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if !is_legacy_overlay_v4(ip) {
+            return Some(ip);
+        }
+    }
+    None
+}
+
+fn ensure_legacy_source_nat(lan: Ipv4Addr) {
+    let script = legacy_source_nat_nft(lan);
+    let path = std::path::Path::new("/var/run/mjolnir/srcnat.nft");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::write(path, &script).is_err() {
+        return;
+    }
+    match std::process::Command::new("nft")
+        .arg("-f")
+        .arg(path)
+        .status()
+    {
+        Ok(status) if status.success() => {
+            info!(%lan, "legacy 10.254 source rewritten to the LAN gateway");
+        }
+        Ok(status) => warn!(%lan, code = ?status.code(), "legacy source nat was not installed"),
+        Err(err) => warn!(%lan, "legacy source nat could not run nft: {err}"),
+    }
+}
+
 /// Keep the legacy /64 and current house /128 present when netifd recreates or flushes
 /// the L2 device during a wifi reload. The interface name is stable across that
 /// operation, but its ifindex is not, so every pass resolves the index afresh.
@@ -7943,6 +8020,7 @@ async fn reconcile_backhaul_addr(iface: String, addr: Ipv4Addr, ula: Ipv6Addr, n
 
     let mut interval = tokio::time::interval(Duration::from_secs(3));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut nat_for: Option<Ipv4Addr> = None;
     loop {
         interval.tick().await;
 
@@ -7958,6 +8036,7 @@ async fn reconcile_backhaul_addr(iface: String, addr: Ipv4Addr, ula: Ipv6Addr, n
         };
 
         let mut have_ula = false;
+        let mut legacy_v4 = false;
         let mut addrs = handle.address().get().execute();
         loop {
             match addrs.try_next().await {
@@ -7966,11 +8045,20 @@ async fn reconcile_backhaul_addr(iface: String, addr: Ipv4Addr, ula: Ipv6Addr, n
                         continue;
                     }
                     for attribute in &msg.attributes {
-                        if let AddressAttribute::Address(IpAddr::V6(ip))
-                        | AddressAttribute::Local(IpAddr::V6(ip)) = attribute
-                            && *ip == ula
-                        {
-                            have_ula = true;
+                        match attribute {
+                            AddressAttribute::Address(IpAddr::V6(ip))
+                            | AddressAttribute::Local(IpAddr::V6(ip))
+                                if *ip == ula =>
+                            {
+                                have_ula = true;
+                            }
+                            AddressAttribute::Address(IpAddr::V4(ip))
+                            | AddressAttribute::Local(IpAddr::V4(ip))
+                                if is_legacy_overlay_v4(*ip) =>
+                            {
+                                legacy_v4 = true;
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -7996,6 +8084,36 @@ async fn reconcile_backhaul_addr(iface: String, addr: Ipv4Addr, ula: Ipv6Addr, n
         }
 
         reconcile_house_ula(&handle, index, &iface, &node_id).await;
+
+        if legacy_v4 {
+            if let Some(lan) = primary_ipv4("br-lan")
+                && nat_for != Some(lan)
+            {
+                ensure_legacy_source_nat(lan);
+                nat_for = Some(lan);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_overlay {
+    use super::{is_legacy_overlay_v4, legacy_source_nat_nft};
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn legacy_overlay_is_only_the_retired_10_254_block() {
+        assert!(is_legacy_overlay_v4("10.254.166.226".parse().unwrap()));
+        assert!(is_legacy_overlay_v4(Ipv4Addr::new(10, 254, 0, 1)));
+        assert!(!is_legacy_overlay_v4("10.42.166.1".parse().unwrap()));
+        assert!(!is_legacy_overlay_v4("192.168.0.48".parse().unwrap()));
+    }
+
+    #[test]
+    fn source_nat_rewrites_10_254_to_the_lan_gateway() {
+        let script = legacy_source_nat_nft("10.42.166.1".parse().unwrap());
+        assert!(script.contains("ip saddr 10.254.0.0/16 snat to 10.42.166.1"));
+        assert!(!script.contains("addr del"));
     }
 }
 

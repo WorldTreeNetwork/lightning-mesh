@@ -79,6 +79,13 @@ else
 	echo "legacy_10_254: absent"
 fi
 
+pw=$(uci -q get dropbear.@dropbear[0].PasswordAuth || true)
+rpw=$(uci -q get dropbear.@dropbear[0].RootPasswordAuth || true)
+keys=$(grep -c '^ssh-' /etc/dropbear/authorized_keys 2>/dev/null || true)
+echo "dropbear_password_auth: ${pw:-unset}"
+echo "dropbear_root_password_auth: ${rpw:-unset}"
+echo "dropbear_keys: ${keys:-0}"
+
 # MESH_IROH_PORT is 49737, printed in /proc/net/udp6 as hex C249.
 if grep -qi ':C249' /proc/net/udp6 2>/dev/null; then
 	echo "backhaul_udp: bound"
@@ -117,6 +124,16 @@ fi
 if printf '%s\n' "$log" | grep -qx 'backhaul_udp: absent' \
 	&& printf '%s\n' "$log" | grep -q 'backhaul_ula=1'; then
 	echo "health: identity ULA is up and UDP 49737 is not bound" >&2
+	exit 1
+fi
+# Blank root password on the open client SSID is a shell for anyone in
+# radio range (mjolnir-mesh-jrdr). A node that already has a maintainer
+# key must not still accept password auth.
+dropbear_keys=$(printf '%s\n' "$log" | sed -n 's/^dropbear_keys: //p' | head -n 1)
+dropbear_pw=$(printf '%s\n' "$log" | sed -n 's/^dropbear_password_auth: //p' | head -n 1)
+dropbear_root_pw=$(printf '%s\n' "$log" | sed -n 's/^dropbear_root_password_auth: //p' | head -n 1)
+if [ "${dropbear_keys:-0}" -gt 0 ] && { [ "$dropbear_pw" != off ] || [ "$dropbear_root_pw" != off ]; }; then
+	echo "health: SSH password auth is on while an authorized key is installed" >&2
 	exit 1
 fi
 echo "health: ok"

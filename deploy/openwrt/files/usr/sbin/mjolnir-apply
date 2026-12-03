@@ -426,6 +426,16 @@ if [ -f "$STAGE/authorized_keys" ]; then
 			|| echo "$line" >>/etc/dropbear/authorized_keys
 	done <"$STAGE/authorized_keys"
 	log "merged operator pubkeys into /etc/dropbear/authorized_keys"
+	# An open client SSID plus a blank root password is a shell for anyone
+	# in radio range (mjolnir-mesh-jrdr). Only lock password auth after at
+	# least one key is on the box, so this cannot strand a node.
+	if grep -q '^ssh-' /etc/dropbear/authorized_keys; then
+		uci set dropbear.@dropbear[0].PasswordAuth='off'
+		uci set dropbear.@dropbear[0].RootPasswordAuth='off'
+		uci commit dropbear
+		/etc/init.d/dropbear reload
+		log "dropbear password auth disabled"
+	fi
 fi
 
 # 6. UCI config template — only if no meshd section exists (never clobber a

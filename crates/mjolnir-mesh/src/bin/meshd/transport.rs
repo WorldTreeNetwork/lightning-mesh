@@ -358,12 +358,62 @@ pub(super) async fn supervised_mesh(cli: Cli, secret: SecretKey) -> Result<()> {
     }
 }
 
+const PHYSICAL_BABEL_DIR: &str = "/var/run/mjolnir";
+const PHYSICAL_BABEL_PID: &str = "/var/run/mjolnir/babeld.underlay.pid";
+const PHYSICAL_BABEL_STATE: &str = "/var/run/mjolnir/babeld.underlay.state";
+/// Older builds passed `-I` with this flash path. It survives reboot and a
+/// killed meshd, and babeld then refuses to start (`creat: File exists`) on
+/// every retry.
+const LEGACY_PHYSICAL_BABEL_PID: &str = "/etc/mjolnir/babeld.underlay.pid";
+
+/// True when `pid` is a live physical underlay babeld (port 6697). Never
+/// matches pid 1.
+fn physical_babel_cmdline(pid: u32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&raw);
+    let args: Vec<&str> = text.split('\0').filter(|part| !part.is_empty()).collect();
+    let babeld = args
+        .iter()
+        .any(|arg| arg.rsplit('/').next() == Some("babeld"));
+    let underlay = args.windows(2).any(|pair| pair == ["-p", "6697"])
+        || args.iter().any(|arg| arg.contains("babeld.underlay"));
+    babeld && underlay
+}
+
+/// Drop a babeld pidfile so the next `-I` creat succeeds. A live process is
+/// signaled only when its command line is this underlay babeld.
+fn reclaim_babel_pidfile(path: &std::path::Path) -> std::io::Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if let Ok(pid) = text.trim().parse::<u32>()
+        && physical_babel_cmdline(pid)
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// A separate Babel instance has no overlay neighbor from which to learn a
 /// recursive peer path. Its port and state are independent of procd Babel.
 async fn physical_babel(node: String, claims_file: PathBuf, config: PathBuf, gateway: bool) {
     let mut child: Option<tokio::process::Child> = None;
     let mut applied = String::new();
     let mut admitted = AdmittedPrefixes::default();
+    let mut last_start_error = String::new();
     loop {
         let claims = load_claims(&claims_file);
         let subnet = claims
@@ -419,26 +469,45 @@ async fn physical_babel(node: String, claims_file: PathBuf, config: PathBuf, gat
                 if let Some(parent) = config.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
+                let _ = std::fs::create_dir_all(PHYSICAL_BABEL_DIR);
+                for stale in [LEGACY_PHYSICAL_BABEL_PID, PHYSICAL_BABEL_PID] {
+                    if let Err(err) = reclaim_babel_pidfile(std::path::Path::new(stale)) {
+                        warn!(path = stale, "physical Babel pidfile reclaim failed: {err}");
+                    }
+                }
                 match write_atomic_if_changed(&config, &conf) {
                     Ok(_) => {
                         match tokio::process::Command::new("babeld")
                             .args(["-p", "6697", "-c"])
                             .arg(&config)
                             .arg("-I")
-                            .arg(config.with_extension("pid"))
+                            .arg(PHYSICAL_BABEL_PID)
                             .arg("-S")
-                            .arg(config.with_extension("state"))
+                            .arg(PHYSICAL_BABEL_STATE)
                             .kill_on_drop(true)
                             .spawn()
                         {
-                            Ok(c) => {
-                                child = Some(c);
+                            Ok(spawned) => {
+                                child = Some(spawned);
                                 applied = conf;
+                                last_start_error.clear();
                             }
-                            Err(e) => warn!("physical Babel start failed: {e}"),
+                            Err(err) => {
+                                let msg = err.to_string();
+                                if msg != last_start_error {
+                                    warn!("physical Babel start failed: {msg}");
+                                    last_start_error = msg;
+                                }
+                            }
                         }
                     }
-                    Err(e) => warn!("physical Babel config failed: {e}"),
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if msg != last_start_error {
+                            warn!("physical Babel config failed: {msg}");
+                            last_start_error = msg;
+                        }
+                    }
                 }
             }
         }
