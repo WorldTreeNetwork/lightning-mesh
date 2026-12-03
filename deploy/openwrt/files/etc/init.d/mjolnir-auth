@@ -1,0 +1,90 @@
+#!/bin/sh /etc/rc.common
+# TLS terminator for the mesh IdentiKey origins. Optional: the mesh runs
+# without it. Names and the certificate live in /etc/mjolnir/auth/.
+# The upstream file is one line, host:port, of identikey-server.
+
+USE_PROCD=1
+START=98
+STOP=07
+
+PROG=/usr/sbin/mjolnir-auth
+AUTH_DIR=/etc/mjolnir/auth
+
+start_service() {
+	local lan_ip canon alias
+
+	[ -x "$PROG" ] || return 0
+	[ -f "$AUTH_DIR/fullchain.pem" ] || return 0
+	[ -f "$AUTH_DIR/privkey.pem" ] || return 0
+	canon=$(cat "$AUTH_DIR/canonical" 2>/dev/null)
+	alias=$(cat "$AUTH_DIR/alias" 2>/dev/null)
+	[ -n "$canon" ] || return 0
+
+	. /lib/functions/network.sh
+	network_flush_cache
+	network_get_ipaddr lan_ip lan
+	if [ -z "$lan_ip" ]; then
+		logger -t mjolnir-auth "no LAN address yet"
+		return 0
+	fi
+
+	reconcile_auth_dns "$lan_ip" "$canon" "$alias"
+
+	for keep_path in "$AUTH_DIR/fullchain.pem" "$AUTH_DIR/privkey.pem" \
+		"$AUTH_DIR/canonical" "$AUTH_DIR/alias" "$AUTH_DIR/upstream"; do
+		grep -qxF "$keep_path" /etc/sysupgrade.conf 2>/dev/null ||
+			printf '%s\n' "$keep_path" >> /etc/sysupgrade.conf
+	done
+
+	procd_open_instance auth
+	procd_set_param command "$PROG"
+	procd_append_param command -listen "${lan_ip}:443"
+	procd_append_param command -cert "$AUTH_DIR/fullchain.pem"
+	procd_append_param command -key "$AUTH_DIR/privkey.pem"
+	procd_append_param command -canonical "$canon"
+	procd_append_param command -alias "$alias"
+	procd_append_param command -upstream-file "$AUTH_DIR/upstream"
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+# Point only these names at the LAN gateway. Other address= entries stay.
+reconcile_auth_dns() {
+	local gw="$1" canon="$2" alias="$3" name entry current want found changed=0
+
+	for name in $canon $alias; do
+		[ -n "$name" ] || continue
+		want="/$name/$gw"
+		found=0
+		current=$(uci -q get dhcp.@dnsmasq[0].address) || current=""
+		for entry in $current; do
+			case "$entry" in
+			"/$name/"*)
+				if [ "$entry" = "$want" ]; then
+					found=1
+				else
+					uci del_list dhcp.@dnsmasq[0].address="$entry"
+					changed=1
+				fi
+				;;
+			esac
+		done
+		if [ "$found" -eq 0 ]; then
+			uci add_list dhcp.@dnsmasq[0].address="$want"
+			changed=1
+		fi
+	done
+
+	if [ "$changed" -eq 1 ]; then
+		uci commit dhcp
+		/etc/init.d/dnsmasq restart
+		logger -t mjolnir-auth "dns shadow -> $gw"
+	fi
+}
+
+service_triggers() {
+	procd_add_reload_trigger mjolnir
+	procd_add_reload_interface_trigger lan
+}
