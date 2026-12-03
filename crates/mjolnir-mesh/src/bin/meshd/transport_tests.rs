@@ -16,6 +16,20 @@ fn physical_babel_cmdline_ignores_init_and_dead_pids() {
     assert!(!physical_babel_cmdline(u32::MAX));
 }
 
+#[test]
+fn record_babel_pid_skips_init_and_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("babeld.underlay.pid");
+    record_babel_pid(&path, 1).unwrap();
+    assert!(!path.exists());
+    std::fs::write(&path, "4242\n").unwrap();
+    record_babel_pid(&path, 99).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "4242\n");
+    std::fs::remove_file(&path).unwrap();
+    record_babel_pid(&path, 99).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "99\n");
+}
+
 #[tokio::test]
 async fn strict_bind_clears_presets_and_never_falls_back() {
     for lan in [true, false] {

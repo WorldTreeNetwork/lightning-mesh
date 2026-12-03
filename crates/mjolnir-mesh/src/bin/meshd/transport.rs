@@ -385,6 +385,37 @@ fn physical_babel_cmdline(pid: u32) -> bool {
     babeld && underlay
 }
 
+/// babeld 1.13 on this fleet does not create `-I`'s pidfile unless it
+/// daemonises, and this supervisor keeps it in the foreground (`kill_on_drop`).
+/// Record the child pid ourselves when the file is still missing after spawn.
+fn record_babel_pid(path: &std::path::Path, pid: u32) -> std::io::Result<()> {
+    if pid <= 1 || path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, format!("{pid}\n"))
+}
+
+/// SIGTERM every live underlay babeld. A `kill -9` of meshd skips
+/// `kill_on_drop`, and with no pidfile the orphan would keep port 6697.
+fn terminate_underlay_babelds() {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if physical_babel_cmdline(pid) {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+    }
+}
+
 /// Drop a babeld pidfile so the next `-I` creat succeeds. A live process is
 /// signaled only when its command line is this underlay babeld.
 fn reclaim_babel_pidfile(path: &std::path::Path) -> std::io::Result<()> {
@@ -470,6 +501,9 @@ async fn physical_babel(node: String, claims_file: PathBuf, config: PathBuf, gat
                     let _ = std::fs::create_dir_all(parent);
                 }
                 let _ = std::fs::create_dir_all(PHYSICAL_BABEL_DIR);
+                // Orphans first, then unlink. babeld's own creat uses O_EXCL.
+                terminate_underlay_babelds();
+                tokio::time::sleep(Duration::from_millis(300)).await;
                 for stale in [LEGACY_PHYSICAL_BABEL_PID, PHYSICAL_BABEL_PID] {
                     if let Err(err) = reclaim_babel_pidfile(std::path::Path::new(stale)) {
                         warn!(path = stale, "physical Babel pidfile reclaim failed: {err}");
@@ -488,6 +522,17 @@ async fn physical_babel(node: String, claims_file: PathBuf, config: PathBuf, gat
                             .spawn()
                         {
                             Ok(spawned) => {
+                                // Let babeld creat the pidfile if this build does.
+                                // The fleet binary does not, so record the child.
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                if let Some(pid) = spawned.id()
+                                    && let Err(err) = record_babel_pid(
+                                        std::path::Path::new(PHYSICAL_BABEL_PID),
+                                        pid,
+                                    )
+                                {
+                                    warn!(%pid, "physical Babel pid record failed: {err}");
+                                }
                                 child = Some(spawned);
                                 applied = conf;
                                 last_start_error.clear();
