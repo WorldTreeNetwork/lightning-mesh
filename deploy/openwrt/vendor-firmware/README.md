@@ -49,6 +49,7 @@ Stock Cudy only accepts **signed** images. These bins are Cudy’s
 | `ap3000-outdoor-v1/` | `AP3000 Outdoor 1.0.zip` | AP3000 Outdoor v1 | `cudy_ap3000outdoor-v1` |
 | `tr3000-v1/` | `TR3000 V1_20251118.zip` | TR3000 v1, 128 MB (label TR3000 1.0, stock id R47) | `cudy_tr3000-v1` |
 | `wr3000s-v1/` | `WR3000S 1.0.zip` | WR3000S v1 (label WR3000S V1.0) | `cudy_wr3000s-v1` |
+| `m3000-v1/` | `M3000 1.0_2.0.zip` | M3000 label V1.0 or V2.0, stock id R37 | `cudy_m3000-v1` |
 
 Do **not** use either AP3000 image on AP3000 Wall (separate Drive zip).
 Do **not** use a WR3000, WR3000E, WR3000H, or WR3000P image on a WR3000S.
@@ -80,6 +81,24 @@ each directory's `SHA256SUMS.openwrt-25.12.5`. Use the plain sysupgrade, not a
 `8d482ea1855edd6a72357ecd2b7cc5ab38548d2a5eb83f6b533b9bedaf2f77b4`
 (9,554,194 bytes), matching
 `downloads.openwrt.org` `releases/25.12.5` sha256sums.
+
+The M3000 signed image is
+`m3000-v1/cudy_m3000-v1-sysupgrade_20251119.bin`
+(14,945,868 bytes, MD5 `2bcdf420444309bdef463dd278d15ba4`,
+SHA256 `0b7f42f918fea7cc6a370695b76115b692bd0d38fc6778b9fc493e8b4d32a9b5`).
+It is the file inside Drive zip `M3000 1.0_2.0.zip`. Its metadata accepts
+`cudy,m3000-v1` and stock id `R37`, and the image names both F50L1G41LB and
+F50L1G41LC. A label that says **M3000 V2.0** still uses this image when the
+stock firmware is the R37 build. The separate OpenWrt board
+`cudy_m3000-v2-yt8821` is only for units whose stock system log mentions
+`yt8821` and not `rtl8221b`. That image is not in this directory.
+
+The M3000 official sysupgrade is **25.12.6** (newer than the 25.12.5 images
+above):
+`m3000-v1/openwrt-25.12.6-mediatek-filogic-cudy_m3000-v1-squashfs-sysupgrade.bin`
+(`ca1d7e64f00d15a92f4df609b138182f307c0f5326bc50c02ec40a6efcfd1427`,
+9,410,832 bytes), matching `downloads.openwrt.org` `releases/25.12.6`
+sha256sums.
 
 ## Flash order
 
