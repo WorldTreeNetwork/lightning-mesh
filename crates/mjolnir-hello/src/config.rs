@@ -39,6 +39,17 @@ pub struct Config {
     #[arg(long)]
     pub tls_name: Option<String>,
 
+    /// Obtain and renew this origin's certificate, as described by this JSON
+    /// file (issuer directory URL, name, DNS provider, key file paths). The
+    /// TLS listener picks up each new certificate without a restart.
+    #[arg(long)]
+    pub https_config: Option<PathBuf>,
+
+    /// With --https-config: run one issuance/renewal pass and exit instead of
+    /// serving. Exit status is non-zero if the pass failed.
+    #[arg(long, requires = "https_config")]
+    pub https_once: bool,
+
     /// Path to the read-only directory projection that `mjolnir-meshd` writes
     /// (address book + subnet claims, and services once mjolnir-mesh-e21
     /// lands). Consumed by the S3 `/api/directory` and `/api/node` endpoints.

@@ -33,10 +33,16 @@ library seams and scripted tests only (`DirectoryTransport` and
 `AcmeClient` outside tests; `mjolnir.https.mesh_label` is set by nothing). No
 node can obtain a certificate yet. Owed before this change can fold:
 
-- [ ] Network `DirectoryTransport`: RFC 8555 over HTTPS (JWS, nonces, account, Retry-After), directory URL configurable so a second issuer works, external account binding supported; exercised against a local Pebble
+- [x] Network `DirectoryTransport`: RFC 8555 over HTTPS (JWS, nonces, account, Retry-After), directory URL configurable so a second issuer works, external account binding supported; exercised against a local Pebble
+  - `crates/mjolnir-acme` (`directory.rs`, `jws.rs`). Rerun: `crates/mjolnir-acme/pebble/run.sh` (Pebble v2.8.0, plain and EAB-required passes)
 - [ ] Provider `ChallengeTxtWriter` for the project zone (`worldtree.network` is hosted on Cloudflare) and the adapter service that fronts it; bring-your-own zones stay pluggable
+  - Built: `CloudflareTxtWriter` (`crates/mjolnir-acme/src/cloudflare.rs`), tested against a local mock only. Never run against the real Cloudflare API: no token existed
+  - Owed: the adapter service, and the courier-to-adapter protocol it needs (undecided; `design.md` "Live issuance")
 - [ ] Certificate install and renewal into the mjolnir-hello TLS listener, end to end on one node with no manual step
-- [ ] Renewal default is aggressive (Duke 2026-12-20): renew whenever a gateway is online and the certificate is older than a short floor, not only inside the ARI window, to keep offline runway near the maximum; stay inside issuer limits
+  - Built: `mjolnir-hello --https-config` for a machine that is host, gateway and gate at once; atomic install; listener hot-reload; `https-names.json` record. Proven against Pebble on a dev machine, including a strict TLS client against hello's listener
+  - Owed: a run on a real node; the host-to-courier hop for a host that is not its own gateway
+- [x] Renewal default is aggressive (Duke 2026-12-20): renew whenever a gateway is online and the certificate is older than a short floor, not only inside the ARI window, to keep offline runway near the maximum; stay inside issuer limits
+  - Floor 7 days; at most 3 certificates per name per rolling 7 days; backoff 15 min to 12 h; `Retry-After` honored (`crates/mjolnir-acme/src/renew.rs`; spec delta in "Honest renewal and expiry")
 - [ ] `mesh_label` provisioning (source and stability decided in the naming workshop; see `mjolnir-mesh-b6j.1` notes)
 - [ ] Let's Encrypt rate-limit increase request filed (human)
 

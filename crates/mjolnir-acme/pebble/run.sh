@@ -2,8 +2,11 @@
 # Prove live issuance against Pebble, Let's Encrypt's test ACME server.
 #
 # Starts pebble and pebble-challtestsrv on loopback, runs the ignored
-# integration test (new order -> DNS-01 -> finalize -> certificate, then a
-# renewal), and stops them. Run twice: once plain, once with external account
+# integration tests, and stops them:
+#   - mjolnir-acme: new order -> DNS-01 -> finalize -> certificate, then a
+#     renewal; and one node from no certificate to installed, then renewed.
+#   - mjolnir-hello: that certificate served by the front desk's TLS listener
+#     and accepted by a strict client. Run twice: once plain, once with external account
 # binding required. Nothing here contacts a public CA or a real DNS provider.
 #
 # Pebble comes from `go install` at a pinned release tag, so the Go module
@@ -99,6 +102,11 @@ JSON
 		export PEBBLE_CHALLTESTSRV_URL="http://127.0.0.1:${CHALL_MGMT_PORT}"
 		if [ "${eab}" = true ]; then export PEBBLE_EAB_KID="${eab_kid}" PEBBLE_EAB_KEY="${eab_key}"; fi
 		cargo test -p mjolnir-acme --test pebble -- --ignored --nocapture
+		# The issuing root Pebble generated for this run, for a strict client.
+		curl -fsS --cacert "${CERTS}/pebble.minica.pem" \
+			"https://localhost:${MGMT_PORT}/roots/0" -o "${WORK}/issuer-root.pem"
+		export PEBBLE_ISSUER_ROOT_PEM="${WORK}/issuer-root.pem"
+		cargo test -p mjolnir-hello -- --ignored --nocapture tls_pebble
 	) || status=$?
 	echo ">> [${label}] pebble log: $(grep -c 'Issued certificate' "${WORK}/pebble-${label}.log" || true) certificates issued," \
 		"$(grep -ci 'replac' "${WORK}/pebble-${label}.log" || true) lines mentioning replacement"

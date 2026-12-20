@@ -119,13 +119,56 @@ distribute wildcard keys or share a TLS private key between hosts.
 
 ### Requirement: Honest renewal and expiry
 
-Nodes SHALL renew HTTPS certificates opportunistically whenever a gateway has
-internet, using the CA's default 90-day-class profile and renewal information.
+Nodes SHALL renew HTTPS certificates aggressively. Whenever the issuer is
+reachable through a gateway and the installed certificate is at least 7 days
+old, a node SHALL obtain a replacement, whether or not the issuer's suggested
+renewal window has opened, so that remaining offline validity stays near the
+full certificate lifetime. A node SHALL renew sooner when the issuer's renewal
+information (ARI) window for its certificate has opened, and at once when it
+holds no unexpired certificate for its name. Renewal SHALL stay inside issuer
+limits: a node SHALL obtain at most 3 certificates for one name in any rolling
+7 days, SHALL back off after a failed attempt (15 minutes, doubling to at most
+12 hours), and SHALL wait at least as long as an issuer's `Retry-After`.
+Failing to reach the issuer at all SHALL NOT be reported as a renewal failure.
+Nodes SHALL use the CA's default 90-day-class profile. The issuer's directory
+URL SHALL be configuration, so a mesh can use a second issuer.
 Nodes SHALL publish each name's certificate expiry and renewal state
 (`ok`, `due`, `failing`, `expired`) in the directory. hello.mesh SHALL display
 each name's remaining validity and state. A 6-day-class short-lived profile
 SHALL NOT be used. hello.mesh SHALL NOT link an HTTPS name whose certificate has
-expired as if it were valid.
+expired as if it were valid. A renewed certificate SHALL be installed as a
+matching key and chain and served by the node's TLS listener without a manual
+step.
+
+#### Scenario: Renewed at a week old
+
+- GIVEN a name whose 90-day certificate was issued 7 days ago and a gateway with internet
+- WHEN the node next checks
+- THEN it obtains and installs a new certificate, although the issuer's suggested renewal window is weeks away
+
+#### Scenario: Fresh certificate left alone
+
+- GIVEN a name whose certificate was issued 2 days ago and whose ARI window has not opened
+- WHEN the node checks with a gateway online
+- THEN it requests no certificate
+
+#### Scenario: Issuer asks early
+
+- GIVEN a name whose certificate was issued 2 days ago and whose ARI window has opened
+- WHEN the node checks with a gateway online
+- THEN it obtains a replacement without waiting for the 7-day floor
+
+#### Scenario: Issuer limits respected
+
+- GIVEN a node that has obtained 3 certificates for one name in the last 7 days
+- WHEN it has no usable certificate and a gateway is online
+- THEN it requests no certificate until the oldest of those is 7 days old
+
+#### Scenario: Offline is not failing
+
+- GIVEN a name whose certificate is older than 7 days and no gateway with internet
+- WHEN the node checks
+- THEN it requests nothing, records no failure, and the name is not shown as `failing`
 
 #### Scenario: Months offline
 

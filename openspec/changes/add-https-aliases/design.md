@@ -134,7 +134,20 @@ owner_pubkey history as AliasTable.
 ## Renewal and display
 
 - Let's Encrypt `classic` profile: 90 days today, 64 days from 2027-02-10, 45
-  days from 2028-02-16. Renew whenever a gateway is reachable, following ARI.
+  days from 2028-02-16.
+- **Renew aggressively (Duke, 2026-12-20).** Remaining validity is offline
+  runway, so a node renews once its certificate is **7 days old** whenever the
+  issuer is reachable, not only inside the ARI window. ARI still matters one
+  way: an opened window (for example ahead of a revocation) renews before the
+  floor. The order names the certificate it replaces (`replaces`).
+- **Inside issuer limits.** At most 3 certificates per name per rolling 7 days
+  (Let's Encrypt allows 5 per exact identifier set; 2 stay free for a manual
+  recovery). Failures back off from 15 minutes, doubling to 12 hours, which
+  stays under 5 failed validations per hour. An issuer's `Retry-After` is
+  honored. Unreachable is "offline", not a failure.
+- The issuer directory URL is configuration with no built-in default. A
+  profile is named only where the directory advertises it. External account
+  binding is supported (ZeroSSL, Google Trust Services).
 - The node publishes `not_after` per name in its directory projection.
   hello.mesh shows remaining validity and the renewal state (ok, due, failing,
   expired).
@@ -191,3 +204,28 @@ HTTPS scope; these are the remaining implementation pins.
    adapter (or a down adapter) still has `.mesh` HTTP and local AliasTable
    resolution. Bring-your-own zone means your own adapter. The adapter holds
    no mesh authority and no private keys.
+
+## Live issuance: what is built and what is not (2026-12-20)
+
+Built (`crates/mjolnir-acme`, wired into `mjolnir-hello --https-config`): the
+case where **one machine is host, gateway and gate**. It makes the TLS key,
+signs the authorization with the owner key it was given, runs the ACME order,
+publishes the challenge through a locally configured DNS provider behind
+`DnsChallengeGate`, installs the pair atomically, and the TLS listener reloads.
+That fits a bring-your-own zone, where the owner's own DNS token lives on
+their own gateway.
+
+Not built, because the design does not decide them:
+
+1. **Courier to adapter.** For the project zone the DNS token must stay with
+   World Tree Network, so the gate runs remotely. `AcmeClient::complete` takes
+   an in-process gate; there is no wire protocol for a gateway to submit an
+   envelope and CSR hash to a remote adapter, no endpoint, no abuse limits, and
+   no decision on where the adapter's nonce and owner-key history persist.
+2. **Host to courier.** An offline host needs the prepared order's public
+   details and returns a `CourierPayload`; the gateway returns the chain. The
+   mesh transport for that exchange is undecided.
+3. **Whose ACME account.** The authorization binds the account URL and key
+   thumbprint. Per gateway (built), per mesh, or one held by the adapter
+   changes who can be rate-limited and who can revoke.
+

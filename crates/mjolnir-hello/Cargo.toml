@@ -22,6 +22,9 @@ path = "src/main.rs"
 # the CRDT type definitions (AddrBook, ServiceEntry, ...) for the read/identity
 # APIs landing in S3/S4.
 mjolnir-mesh = { path = "../mjolnir-mesh" }
+# HTTPS certificate issuance and renewal. Adds no new TLS or HTTP stack: it
+# uses the ureq/rustls/ring already linked below.
+mjolnir-acme = { path = "../mjolnir-acme" }
 tiny_http = { version = "0.12", default-features = false, features = ["ssl-rustls"] }
 rust-embed = "8"
 serde.workspace = true
@@ -38,3 +41,4 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [dev-dependencies]
 tempfile = "3"
+mjolnir-acme = { path = "../mjolnir-acme", features = ["test-fixtures"] }

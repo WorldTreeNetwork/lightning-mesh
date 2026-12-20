@@ -59,6 +59,9 @@ cargo build --workspace          # Cargo workspace (crates/*)
 cargo test --workspace
 cargo clippy
 deploy/openwrt/build.sh          # cross-build static aarch64 mjolnir-meshd for routers
+crates/mjolnir-acme/pebble/run.sh  # HTTPS issuance end to end against a local
+                                 # Pebble (test ACME server); needs Go. Never
+                                 # touches a public CA. See crates/mjolnir-acme/README.md
 # Lightning Admin is the native desktop editor (not hello.mesh):
 #   cd admin && bun install && bun run tauri dev
 # Discovery, fleet network name, and guild verbs (keyspace.* ops).

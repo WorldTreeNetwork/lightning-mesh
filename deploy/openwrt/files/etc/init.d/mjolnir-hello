@@ -22,7 +22,7 @@ PROG=/usr/bin/mjolnir-hello
 
 start_service() {
 	local enabled lan_iface port directory_file spool_dir lan_ip bind
-	local tls_cert tls_key tls_name keep_path
+	local tls_cert tls_key tls_name https_config keep_path
 
 	config_load mjolnir
 	config_get_bool enabled hello enabled 0
@@ -35,9 +35,15 @@ start_service() {
 	config_get tls_cert       hello tls_cert        '/etc/mjolnir/hello.crt'
 	config_get tls_key        hello tls_key         '/etc/mjolnir/hello.key'
 	config_get tls_name       hello tls_name        ''
+	# Optional: a JSON file telling mjolnir-hello how to obtain and renew its
+	# own certificate (issuer directory URL, name, DNS provider, key files).
+	# Unset or missing means no issuance; TLS then only uses files put there
+	# some other way. Keep that file and its keys under /etc/mjolnir/https/.
+	config_get https_config   hello https_config    ''
+	[ -f "$https_config" ] || https_config=''
 
 	# Keep host-local TLS material across sysupgrade; do not duplicate entries.
-	for keep_path in "$tls_cert" "$tls_key"; do
+	for keep_path in "$tls_cert" "$tls_key" ${https_config:+/etc/mjolnir/https/}; do
 		grep -qxF "$keep_path" /etc/sysupgrade.conf 2>/dev/null ||
 			printf '%s\n' "$keep_path" >> /etc/sysupgrade.conf
 	done
@@ -60,9 +66,13 @@ start_service() {
 	procd_append_param command --bind "$bind"
 	procd_append_param command --directory-file "$directory_file"
 	procd_append_param command --spool-dir "$spool_dir"
-	if [ -f "$tls_cert" ] && [ -f "$tls_key" ] && [ -n "$tls_name" ]; then
+	# With issuance configured the listener is told about the paths before
+	# the files exist: it starts by itself when the first certificate lands
+	# and reloads on every renewal.
+	if [ -n "$tls_name" ] && { { [ -f "$tls_cert" ] && [ -f "$tls_key" ]; } || [ -n "$https_config" ]; }; then
 		procd_append_param command --tls-cert "$tls_cert" --tls-key "$tls_key" --tls-name "$tls_name"
 	fi
+	[ -z "$https_config" ] || procd_append_param command --https-config "$https_config"
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1

@@ -48,8 +48,10 @@ trusted HTTPS names that:
     public-key hash, nonce and expiry.
   - Private keys never leave the app host or router.
 - **Renewal and honesty.**
-  - Let's Encrypt `classic` profile, renewed opportunistically through any
-    gateway with internet, using ARI.
+  - Let's Encrypt `classic` profile, renewed aggressively through any
+    gateway with internet: once a certificate is a week old, not only inside
+    the ARI window, so offline runway stays near the maximum. The issuer is
+    configurable.
   - hello.mesh shows each HTTPS name's remaining offline validity.
   - No 6-day profile.
 - **Router front desks.** mjolnir-hello terminates TLS for its own key-qualified

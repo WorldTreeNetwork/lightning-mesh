@@ -32,9 +32,13 @@ use config::Config;
 use portal::new_portal_releases;
 use routes::{DirectoryCache, RadioCache, new_challenge_store, route};
 
-fn main() {
+fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt::init();
     let config = Config::parse();
+    if config.https_once {
+        let path = config.https_config.as_deref().expect("clap requires it");
+        return https_once(path);
+    }
 
     let challenges = new_challenge_store();
     let directory_cache = Arc::new(DirectoryCache::new());
@@ -48,16 +52,9 @@ fn main() {
     info!(bind = %config.bind, "mjolnir-hello listening");
 
     // Share portal releases, challenges and caches across both origins.
-    let tls_listener = match tls::start(&config) {
-        Ok(listener) => listener,
-        Err(err) => {
-            tracing::warn!(%err, "TLS listener disabled");
-            None
-        }
-    };
-    let serve = |server: Server, origin: Option<tls::Origin>| {
+    let serve = |server: &Server, origin: Option<&tls::Origin>| {
         for request in server.incoming_requests() {
-            let request = match &origin {
+            let request = match origin {
                 Some(origin) => match origin.check_request(request) {
                     Some(request) => request,
                     None => continue,
@@ -75,12 +72,49 @@ fn main() {
         }
     };
     std::thread::scope(|scope| {
-        if let Some((server, origin)) = tls_listener {
-            let serve = &serve;
-            scope.spawn(move || serve(server, Some(origin)));
+        let (serve, config) = (&serve, &config);
+        // TLS comes and goes with the certificate on disk; HTTP stays up.
+        scope.spawn(move || {
+            tls::supervise(config, TLS_RELOAD_POLL, |server, origin| {
+                serve(server, Some(origin))
+            })
+        });
+        if let Some(path) = &config.https_config {
+            scope.spawn(move || https_renew_loop(path));
         }
-        serve(server, None);
+        serve(&server, None);
     });
+    std::process::ExitCode::SUCCESS
+}
+
+/// How often the TLS listener checks for a replaced certificate.
+const TLS_RELOAD_POLL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Obtain and renew this origin's certificate for as long as the process
+/// lives. A broken configuration is logged and leaves the front desk running.
+fn https_renew_loop(path: &std::path::Path) {
+    match mjolnir_acme::node::Node::load(path) {
+        Ok(mut node) => node.run_forever(),
+        Err(err) => tracing::error!(%err, "HTTPS renewal disabled"),
+    }
+}
+
+/// `--https-once`: one pass, then exit. For first setup and for operators.
+fn https_once(path: &std::path::Path) -> std::process::ExitCode {
+    use mjolnir_acme::node::{Node, Outcome, unix_now};
+    let mut node = match Node::load(path) {
+        Ok(node) => node,
+        Err(err) => {
+            eprintln!("{err}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let outcome = node.run_once(unix_now());
+    println!("{outcome:?}");
+    match outcome {
+        Outcome::Issued { .. } | Outcome::Waiting { .. } => std::process::ExitCode::SUCCESS,
+        _ => std::process::ExitCode::FAILURE,
+    }
 }
 
 fn handle_request(
