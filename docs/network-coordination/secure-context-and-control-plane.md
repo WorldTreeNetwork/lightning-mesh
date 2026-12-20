@@ -1,7 +1,11 @@
 # Secure context, certificates, and an SSH-free control plane
 
-**Status: proposal, awaiting Duke's decision (2026-09-13).** Nothing here is
-built. Beads: `mjolnir-mesh-b6j.1` (certificates), `mjolnir-mesh-b6j.2`
+**Status: decided (steer 2026-09-15, see Decisions below); partly built.**
+As of 2026-12-20: owner claim (`bf7.1`), grants (`ai0.1`) and control-record
+integrity (`ai0.9`) have landed. HTTPS names (`b6j.1`) have the label, alias
+table, issuance authorization, DNS gate, scripted ACME client and an optional
+TLS listener, but no live issuance. Signed node control (`b6j.2`) is not
+started. Beads: `mjolnir-mesh-b6j.1` (certificates), `mjolnir-mesh-b6j.2`
 (control plane), epic `mjolnir-mesh-b6j` (storage nodes).
 
 Sources: an independent recommendation (Opus 5) and an architecture consult

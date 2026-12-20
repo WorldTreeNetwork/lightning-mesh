@@ -24,3 +24,19 @@ this change owes once activated.
 - [x] Re-advise r2 send-back: compact JSON (no whitespace, fixed key order, unescaped `/`, shortest-decimal integers) plus three-line envelope; golden-byte vectors owed at implementation
 - [x] Re-advise r2 send-back: per-label owner_pubkey collision set never GC; equal-seq different payloads fail closed
 - [x] Re-advise after r2 send-back amendments (same non-Claude family) — r3 accept
+
+## Live issuance (reopened 2026-12-20)
+
+The checked boxes above for the DNS adapter and the ACME client cover the
+library seams and scripted tests only (`DirectoryTransport` and
+`ChallengeTxtWriter` have no network implementation; nothing calls
+`AcmeClient` outside tests; `mjolnir.https.mesh_label` is set by nothing). No
+node can obtain a certificate yet. Owed before this change can fold:
+
+- [ ] Network `DirectoryTransport`: RFC 8555 over HTTPS (JWS, nonces, account, Retry-After), directory URL configurable so a second issuer works, external account binding supported; exercised against a local Pebble
+- [ ] Provider `ChallengeTxtWriter` for the project zone (`worldtree.network` is hosted on Cloudflare) and the adapter service that fronts it; bring-your-own zones stay pluggable
+- [ ] Certificate install and renewal into the mjolnir-hello TLS listener, end to end on one node with no manual step
+- [ ] Renewal default is aggressive (Duke 2026-12-20): renew whenever a gateway is online and the certificate is older than a short floor, not only inside the ARI window, to keep offline runway near the maximum; stay inside issuer limits
+- [ ] `mesh_label` provisioning (source and stability decided in the naming workshop; see `mjolnir-mesh-b6j.1` notes)
+- [ ] Let's Encrypt rate-limit increase request filed (human)
+
