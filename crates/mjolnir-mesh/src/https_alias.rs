@@ -539,6 +539,66 @@ pub fn https_dnsmasq_plan(
     plan
 }
 
+/// When meshd should reconcile the HTTPS suffix in dnsmasq again.
+///
+/// The suffix follows the house the node is in, which is a file someone else
+/// writes (`/etc/mjolnir/house-guild-id`). meshd looks at it on a slow tick
+/// and asks this whether to act. A new value must be seen on two looks in a
+/// row before it is acted on, so a file caught mid-write, or a guild written
+/// and corrected moments later, costs one dnsmasq restart instead of two.
+/// After a failed reconcile the applied value is unchanged, so the next look
+/// tries again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HouseSuffixWatch {
+    /// The mesh label dnsmasq was last reconciled for (`Some(None)`: no
+    /// house). `None` until a reconcile has succeeded.
+    applied: Option<Option<String>>,
+    candidate: Option<Option<String>>,
+}
+
+impl HouseSuffixWatch {
+    /// Start from the mesh label the startup reconcile applied (`None` for a
+    /// node in no house).
+    pub fn new(applied: Option<String>) -> Self {
+        Self {
+            applied: Some(applied),
+            candidate: None,
+        }
+    }
+
+    /// Start with nothing known to be applied (the startup reconcile failed):
+    /// the first settled look reconciles whatever the label is.
+    pub fn unapplied() -> Self {
+        Self {
+            applied: None,
+            candidate: None,
+        }
+    }
+
+    pub fn applied(&self) -> Option<&str> {
+        self.applied.as_ref().and_then(Option::as_deref)
+    }
+
+    /// One look at the current mesh label. True means reconcile now.
+    pub fn observe(&mut self, label: Option<String>) -> bool {
+        if self.applied.as_ref() == Some(&label) {
+            self.candidate = None;
+            return false;
+        }
+        if self.candidate.as_ref() == Some(&label) {
+            return true;
+        }
+        self.candidate = Some(label);
+        false
+    }
+
+    /// The reconcile for `label` succeeded.
+    pub fn reconciled(&mut self, label: Option<String>) {
+        self.applied = Some(label);
+        self.candidate = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ed25519_dalek::{Signer, SigningKey};
@@ -892,5 +952,80 @@ mod tests {
             vec![config.rebind_domain.clone()]
         );
         assert_eq!(plan.add_rebind_domains, vec![config.rebind_domain]);
+    }
+
+    #[test]
+    fn https_house_suffix_watch_waits_for_a_settled_change() {
+        let label = |text: &str| Some(text.to_owned());
+        let mut watch = HouseSuffixWatch::new(None);
+        // No house, still no house: nothing to do.
+        assert!(!watch.observe(None));
+        assert!(!watch.observe(None));
+        // A guild appears: acted on at the second look, not the first.
+        assert!(!watch.observe(label("qevsfcwk")));
+        assert!(watch.observe(label("qevsfcwk")));
+        watch.reconciled(label("qevsfcwk"));
+        assert_eq!(watch.applied(), Some("qevsfcwk"));
+        assert!(!watch.observe(label("qevsfcwk")));
+
+        // A value that flickers back is never acted on.
+        assert!(!watch.observe(label("r54kslfk")));
+        assert!(!watch.observe(label("qevsfcwk")));
+        assert!(!watch.observe(label("qevsfcwk")));
+
+        // Changed twice in a row: only the settled value counts.
+        assert!(!watch.observe(label("r54kslfk")));
+        assert!(!watch.observe(label("aaaaaaaa")));
+        assert!(watch.observe(label("aaaaaaaa")));
+        // The reconcile failed: the next look asks again.
+        assert!(watch.observe(label("aaaaaaaa")));
+        watch.reconciled(label("aaaaaaaa"));
+
+        // Left the house: removal is a change like any other.
+        assert!(!watch.observe(None));
+        assert!(watch.observe(None));
+        watch.reconciled(None);
+        assert_eq!(watch.applied(), None);
+        assert!(!watch.observe(None));
+
+        // The startup reconcile failed: even "no house" is reconciled once.
+        let mut watch = HouseSuffixWatch::unapplied();
+        assert!(!watch.observe(None));
+        assert!(watch.observe(None));
+        watch.reconciled(None);
+        assert!(!watch.observe(None));
+    }
+
+    #[test]
+    fn https_house_suffix_change_removes_the_left_house_entries() {
+        // What the reconcile the watch triggers does with a moved node's
+        // dnsmasq lists: the old house goes, the new one comes.
+        let zone = DEFAULT_HTTPS_ZONE;
+        let old = https_dnsmasq_config(Some("qevsfcwk"), Some(zone)).unwrap();
+        let new = https_dnsmasq_config(Some("r54kslfk"), Some(zone)).unwrap();
+        let servers = format!("/mesh/127.0.0.1#5335 {}", old.as_ref().unwrap().server_line);
+        let rebinds = format!("/mesh/ {}", old.as_ref().unwrap().rebind_domain);
+        let plan = https_dnsmasq_plan(&servers, &rebinds, zone, new.as_ref());
+        assert_eq!(
+            plan.delete_servers,
+            vec!["/qevsfcwk.mesh.worldtree.network/127.0.0.1#5335"]
+        );
+        assert_eq!(
+            plan.add_servers,
+            vec!["/r54kslfk.mesh.worldtree.network/127.0.0.1#5335"]
+        );
+        assert_eq!(
+            plan.delete_rebind_domains,
+            vec!["/qevsfcwk.mesh.worldtree.network/"]
+        );
+        assert_eq!(
+            plan.add_rebind_domains,
+            vec!["/r54kslfk.mesh.worldtree.network/"]
+        );
+        // Guild removed: the old entries go and nothing is added.
+        let plan = https_dnsmasq_plan(&servers, &rebinds, zone, None);
+        assert_eq!(plan.delete_servers.len(), 1);
+        assert_eq!(plan.delete_rebind_domains.len(), 1);
+        assert!(plan.add_servers.is_empty() && plan.add_rebind_domains.is_empty());
     }
 }

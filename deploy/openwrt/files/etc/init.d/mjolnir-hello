@@ -22,7 +22,7 @@ PROG=/usr/bin/mjolnir-hello
 
 start_service() {
 	local enabled lan_iface port directory_file spool_dir lan_ip bind
-	local tls_cert tls_key tls_name https_config keep_path
+	local tls_cert tls_key https_config keep_path secret_file https_zone
 
 	config_load mjolnir
 	config_get_bool enabled hello enabled 0
@@ -34,9 +34,14 @@ start_service() {
 	config_get spool_dir      hello spool_dir       '/var/run/mjolnir/pending'
 	config_get tls_cert       hello tls_cert        '/etc/mjolnir/hello.crt'
 	config_get tls_key        hello tls_key         '/etc/mjolnir/hello.key'
-	config_get tls_name       hello tls_name        ''
+	# The HTTPS name is not configuration: mjolnir-hello derives it as
+	# <node key label>.<mesh label>.<zone> from meshd's identity seed, the
+	# guild in /etc/mjolnir/house-guild-id, and the zone meshd also reads.
+	# A node with no guild has no name and serves no TLS.
+	config_get secret_file    meshd secret_file  '/etc/mjolnir/secret'
+	config_get https_zone     https zone         ''
 	# Optional: a JSON file telling mjolnir-hello how to obtain and renew its
-	# own certificate (issuer directory URL, name, DNS provider, key files).
+	# own certificate (issuer directory URL, DNS provider, key files; no name).
 	# Unset or missing means no issuance; TLS then only uses files put there
 	# some other way. Keep that file and its keys under /etc/mjolnir/https/.
 	config_get https_config   hello https_config    ''
@@ -66,11 +71,13 @@ start_service() {
 	procd_append_param command --bind "$bind"
 	procd_append_param command --directory-file "$directory_file"
 	procd_append_param command --spool-dir "$spool_dir"
+	procd_append_param command --node-secret "$secret_file"
+	[ -z "$https_zone" ] || procd_append_param command --https-zone "$https_zone"
 	# With issuance configured the listener is told about the paths before
-	# the files exist: it starts by itself when the first certificate lands
-	# and reloads on every renewal.
-	if [ -n "$tls_name" ] && { { [ -f "$tls_cert" ] && [ -f "$tls_key" ]; } || [ -n "$https_config" ]; }; then
-		procd_append_param command --tls-cert "$tls_cert" --tls-key "$tls_key" --tls-name "$tls_name"
+	# the files exist: it starts by itself when the node has a name and a
+	# certificate for it, and reloads on every renewal or guild change.
+	if { [ -f "$tls_cert" ] && [ -f "$tls_key" ]; } || [ -n "$https_config" ]; then
+		procd_append_param command --tls-cert "$tls_cert" --tls-key "$tls_key"
 	fi
 	[ -z "$https_config" ] || procd_append_param command --https-config "$https_config"
 	procd_set_param respawn 3600 5 0

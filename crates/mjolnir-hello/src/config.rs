@@ -35,10 +35,28 @@ pub struct Config {
     #[arg(long)]
     pub tls_bind: Option<String>,
 
-    /// The single `<node-key-label>.<mesh-label>.<zone>` DNS name accepted by
-    /// the TLS listener.
-    #[arg(long)]
+    /// Deprecated and never a source. The TLS name is derived (node key,
+    /// guild, zone); a name given here must equal it or TLS stays off. Kept
+    /// so an init script written before names were derived fails loudly
+    /// instead of serving a stale name.
+    #[arg(long, hide = true)]
     pub tls_name: Option<String>,
+
+    /// The node identity seed `mjolnir-meshd` keeps (`mjolnir.meshd.
+    /// secret_file`). Its node key label is the first label of the front
+    /// desk's HTTPS name, and it signs that name's issuance authorization.
+    #[arg(long, default_value = mjolnir_mesh::https_front_desk::DEFAULT_NODE_SECRET_PATH)]
+    pub node_secret: PathBuf,
+
+    /// The guild this node is assigned to. Its house prefix is the mesh label
+    /// of the HTTPS name; absent or malformed means no HTTPS name.
+    #[arg(long, default_value = mjolnir_mesh::tun::HOUSE_GUILD_PATH)]
+    pub house_guild_file: PathBuf,
+
+    /// The HTTPS zone (`mjolnir.https.zone`, read by meshd too). Empty or
+    /// unset means `mesh.worldtree.network`.
+    #[arg(long)]
+    pub https_zone: Option<String>,
 
     /// Obtain and renew this origin's certificate, as described by this JSON
     /// file (issuer directory URL, name, DNS provider, key file paths). The
@@ -74,4 +92,19 @@ pub struct Config {
     /// frontend dev iteration without rebuilding this binary.
     #[arg(long)]
     pub static_root: Option<PathBuf>,
+}
+
+impl Config {
+    /// Where this front desk's HTTPS name comes from. One value, shared by
+    /// the TLS listener and the issuance loop.
+    pub fn front_desk(
+        &self,
+    ) -> Result<mjolnir_mesh::https_front_desk::FrontDesk, mjolnir_mesh::https_alias::AliasError>
+    {
+        mjolnir_mesh::https_front_desk::FrontDesk::new(
+            &self.node_secret,
+            &self.house_guild_file,
+            self.https_zone.as_deref(),
+        )
+    }
 }

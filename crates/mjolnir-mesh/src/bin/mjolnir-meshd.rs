@@ -801,7 +801,16 @@ async fn run_mesh(
     // it (FR14 ordering). Doesn't depend on the client subnet claim (unlike
     // `reconcile_client_uci`, called later from `claim_and_publish`), so it
     // runs unconditionally right here.
-    reconcile_dnsmasq_uci().await;
+    let startup_label = house_mesh_label_now();
+    let suffix_watch = if reconcile_dnsmasq_uci().await {
+        mjolnir_mesh::https_alias::HouseSuffixWatch::new(startup_label)
+    } else {
+        mjolnir_mesh::https_alias::HouseSuffixWatch::unapplied()
+    };
+    // The HTTPS suffix follows the guild file, which provisioning or an admin
+    // may write while meshd runs: reconcile again when it settles on a new
+    // house (or none), without a restart.
+    tokio::spawn(house_suffix_loop(suffix_watch));
 
     let self_id = endpoint.id();
     let self_id_str = self_id.to_string();
@@ -7627,11 +7636,13 @@ fn dnsmasq_uci_is_current(
 
 /// Wire dnsmasq to forward `.mesh` to the local responder, refuse client-side
 /// DoH, and hand out the front-desk URL via DHCP option 114 (FR9-FR14,
-/// NFR6). Called once, right after the `.mesh` responder binds in
-/// `run_mesh` — never before (FR14): a `server=/mesh/...` line pointing at a
-/// port nothing is listening on yet would SERVFAIL every `.mesh` lookup
-/// (and, on some dnsmasq builds, poison the negative-cache) until the next
-/// reconcile. Does not depend on the client subnet claim, so it runs
+/// NFR6). Called right after the `.mesh` responder binds in `run_mesh` —
+/// never before (FR14): a `server=/mesh/...` line pointing at a port nothing
+/// is listening on yet would SERVFAIL every `.mesh` lookup (and, on some
+/// dnsmasq builds, poison the negative-cache) until the next reconcile.
+/// Called again by [`house_suffix_loop`] when the node's house changes, which
+/// moves the HTTPS suffix: a rare, operator-driven event, and the dnsmasq
+/// restart then is the same one startup does. Does not depend on the client subnet claim, so it runs
 /// unconditionally rather than being folded into [`reconcile_client_uci`].
 ///
 /// UCI + `/etc/init.d/dnsmasq restart` ONLY — never edits dnsmasq's config
@@ -7642,8 +7653,11 @@ fn dnsmasq_uci_is_current(
 /// desktops). Idempotent: no restart-churn when the desired lines are
 /// already present, so a re-run (anti-entropy, restart) triggers zero
 /// disruption to client DNS.
+///
+/// Returns false only when a needed change could not be applied, so the
+/// caller can try again; nothing to do, or nothing to own, is success.
 #[cfg(target_os = "linux")]
-async fn reconcile_dnsmasq_uci() {
+async fn reconcile_dnsmasq_uci() -> bool {
     use tokio::process::Command;
     // No uci binary / no dnsmasq section → not OpenWrt; nothing to own.
     let dnsmasq_exists = Command::new("uci")
@@ -7651,8 +7665,8 @@ async fn reconcile_dnsmasq_uci() {
         .output()
         .await;
     match dnsmasq_exists {
-        Err(_) => return,
-        Ok(out) if !out.status.success() => return,
+        Err(_) => return true,
+        Ok(out) if !out.status.success() => return true,
         Ok(_) => {}
     }
     let current_server_list = Command::new("uci")
@@ -7682,11 +7696,7 @@ async fn reconcile_dnsmasq_uci() {
     // The mesh label is the house prefix: it follows the guild this node is
     // assigned to, from the same file as the house ULA. No guild, no label,
     // no HTTPS suffix.
-    let mesh_label = mjolnir_mesh::mesh_label_from_guild_text(
-        std::fs::read_to_string(mjolnir_mesh::tun::HOUSE_GUILD_PATH)
-            .ok()
-            .as_deref(),
-    );
+    let mesh_label = house_mesh_label_now();
     let https_zone = Command::new("uci")
         .args(["-q", "get", "mjolnir.https.zone"])
         .output()
@@ -7718,7 +7728,7 @@ async fn reconcile_dnsmasq_uci() {
         &current_rebind_domains,
     ) && https_plan.is_empty()
     {
-        return;
+        return true;
     }
     info!(
         "reconciling dnsmasq UCI: .mesh forward, DoH canary, option 114, rebind whitelist (FR9-FR14)"
@@ -7781,20 +7791,74 @@ async fn reconcile_dnsmasq_uci() {
     match tokio::time::timeout(Duration::from_secs(30), run).await {
         Ok(Ok(out)) if out.status.success() => {
             info!(
+                https_suffix = ?mesh_label,
                 "dnsmasq UCI reconciled — .mesh forward + DoH canary + option 114 + rebind whitelist live"
-            )
+            );
+            true
         }
-        Ok(Ok(out)) => warn!(
-            "dnsmasq UCI reconcile failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ),
-        Ok(Err(e)) => warn!("dnsmasq UCI reconcile could not run: {e}"),
-        Err(_) => warn!("dnsmasq UCI reconcile timed out after 30s"),
+        Ok(Ok(out)) => {
+            warn!(
+                "dnsmasq UCI reconcile failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            false
+        }
+        Ok(Err(e)) => {
+            warn!("dnsmasq UCI reconcile could not run: {e}");
+            false
+        }
+        Err(_) => {
+            warn!("dnsmasq UCI reconcile timed out after 30s");
+            false
+        }
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn reconcile_dnsmasq_uci() {}
+async fn reconcile_dnsmasq_uci() -> bool {
+    true
+}
+
+/// The mesh label of the house this node is in right now, from the guild
+/// file (the same file as the house ULA). No guild, no label, no HTTPS
+/// suffix.
+fn house_mesh_label_now() -> Option<String> {
+    mjolnir_mesh::mesh_label_from_guild_text(
+        std::fs::read_to_string(mjolnir_mesh::tun::HOUSE_GUILD_PATH)
+            .ok()
+            .as_deref(),
+    )
+}
+
+/// How often meshd looks at the guild file for the HTTPS suffix. A guild
+/// assignment is rare; one small file read per tick, and dnsmasq is touched
+/// only when the house actually changed (and settled across two ticks).
+const HOUSE_SUFFIX_INTERVAL: Duration = ANTI_ENTROPY_INTERVAL;
+
+/// Keep dnsmasq's HTTPS forward and rebind exemption on the house this node
+/// is in now: add the new house's suffix and remove the one it left, without
+/// a restart. The decision is [`mjolnir_mesh::https_alias::HouseSuffixWatch`];
+/// the work is the same idempotent [`reconcile_dnsmasq_uci`] startup runs.
+async fn house_suffix_loop(mut watch: mjolnir_mesh::https_alias::HouseSuffixWatch) {
+    let mut ticker = tokio::time::interval(HOUSE_SUFFIX_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ticker.tick().await; // the first tick is immediate; startup just reconciled
+    loop {
+        ticker.tick().await;
+        let label = house_mesh_label_now();
+        if !watch.observe(label.clone()) {
+            continue;
+        }
+        info!(
+            from = ?watch.applied(),
+            to = ?label,
+            "house changed; reconciling the HTTPS DNS suffix"
+        );
+        if reconcile_dnsmasq_uci().await {
+            watch.reconciled(label);
+        }
+    }
+}
 
 /// Connectivity LEDs. Hardware row from [`mjolnir_mesh::led::HARDWARE`].
 #[cfg(target_os = "linux")]

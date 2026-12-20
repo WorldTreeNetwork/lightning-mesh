@@ -82,6 +82,15 @@ config hello 'hello'
 	option directory_file '/var/run/mjolnir/directory.json'
 	option spool_dir '/var/run/mjolnir/pending'
 
+# HTTPS names (add-https-aliases). Nothing here names a host: a router's front
+# desk is <node key label>.<mesh label>.<zone>, derived on the node from its
+# identity seed (meshd secret_file) and its guild (/etc/mjolnir/house-guild-id).
+# A node with no guild has no HTTPS name. The zone is the only setting; unset
+# means mesh.worldtree.network. meshd (dnsmasq forward) and mjolnir-hello (TLS
+# name, issuance) both read it. Bring-your-own zone only:
+# config https 'https'
+#	option zone 'mesh.example.org'
+
 # Operator knobs (mjolnir-mesh-849). Canonical store; mjolnir-apply projects
 # radio.* onto UCI wireless. Do not treat LuCI-edited wireless as source.
 config radio 'radio'

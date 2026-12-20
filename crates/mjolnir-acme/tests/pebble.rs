@@ -154,11 +154,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The whole node path: no certificate on disk, then an installed key and
-/// chain plus the status record, then a renewal a simulated week later.
+/// The whole node path: no house and so no name, then a guild assigned, then
+/// an installed key and chain for the name the node derived (key, guild,
+/// zone) plus the status record, then a renewal a simulated week later.
 #[test]
 #[ignore = "needs a local Pebble; run crates/mjolnir-acme/pebble/run.sh"]
-fn pebble_node_goes_from_no_certificate_to_installed_then_renews_after_the_floor() {
+fn pebble_node_derives_its_name_from_its_guild_then_issues_and_renews_after_the_floor() {
     use mjolnir_acme::{
         install::{TlsPaths, installed},
         node::{Node, Outcome},
@@ -178,11 +179,9 @@ fn pebble_node_goes_from_no_certificate_to_installed_then_renews_after_the_floor
         format!("{}\n", hex(&owner.to_bytes())),
     )
     .unwrap();
+    // No name in the config: the node derives it from its key and guild.
     let mut config = serde_json::json!({
-        "fqdn": fqdn,
-        "zone": ZONE,
         "directory_url": variable("PEBBLE_DIRECTORY_URL"),
-        "owner_key_file": root.join("node.secret"),
         "dns": {"provider": "challtestsrv", "management_url": variable("PEBBLE_CHALLTESTSRV_URL")},
         "extra_roots_file": variable("PEBBLE_ROOT_PEM"),
         "account_key_file": root.join("https/acme-account.p8"),
@@ -197,7 +196,23 @@ fn pebble_node_goes_from_no_certificate_to_installed_then_renews_after_the_floor
             serde_json::json!({"key_id": key_id, "hmac_key_file": root.join("eab.key")});
     }
     fs::write(root.join("https.json"), config.to_string()).unwrap();
-    let mut node = Node::load(&root.join("https.json")).unwrap();
+    let front_desk = mjolnir_mesh::https_front_desk::FrontDesk::new(
+        root.join("node.secret"),
+        root.join("house-guild-id"),
+        Some(ZONE),
+    )
+    .unwrap();
+    let mut node = Node::load(&root.join("https.json"), front_desk.clone()).unwrap();
+
+    // Not in a house yet: no name, and the issuer is not asked.
+    assert_eq!(
+        node.run_once(now()),
+        Outcome::NoName(mjolnir_mesh::https_front_desk::NoName::NoGuild)
+    );
+    // Assigned to a house while running: the next pass has its name, the
+    // mesh label in it coming from this guild. Nobody wrote the name down.
+    fs::write(root.join("house-guild-id"), "11".repeat(32)).unwrap();
+    assert_eq!(front_desk.name().unwrap(), fqdn);
     let paths = TlsPaths {
         cert: root.join("hello.crt"),
         key: root.join("hello.key"),

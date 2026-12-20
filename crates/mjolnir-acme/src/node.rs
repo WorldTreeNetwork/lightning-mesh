@@ -14,7 +14,10 @@
 //! a DNS adapter run by someone else. Those two hops carry the same
 //! [`CourierPayload`] but have no wire protocol yet.
 //!
-//! The hostname is configuration. Nothing here derives or parses it.
+//! The hostname is not configuration. Each pass asks the node's
+//! [`FrontDesk`] for it (node key, guild, zone), so a node with no guild
+//! makes no attempt, and a guild that appears or changes is picked up on the
+//! next pass. The key that derives the name is the key that signs for it.
 
 use std::{
     collections::BTreeSet,
@@ -27,6 +30,7 @@ use ed25519_dalek::SigningKey;
 use mjolnir_mesh::{
     https_acme::{AcmeClient, CourierPayload},
     https_dns::{ChallengeTxtRecord, ChallengeTxtWriter, DnsChallengeGate},
+    https_front_desk::{FrontDesk, NoName, check_front_desk_name},
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -69,20 +73,19 @@ fn default_status() -> PathBuf {
 }
 
 /// The JSON configuration file. It names files that hold secrets; it holds
-/// none itself.
+/// none itself. It does not hold the name, the zone or the owner key: those
+/// come from the node's [`FrontDesk`].
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {
-    /// The HTTPS name to obtain a certificate for, exactly as it will be served.
-    pub fqdn: String,
-    /// The DNS zone the issuance gate will publish challenges under.
-    pub zone: String,
+    /// Optional, and never a source: a name written here must equal the one
+    /// the node derives (node key, guild, zone), or nothing is issued. Kept
+    /// so a config written before names were derived fails loudly instead of
+    /// issuing for a stale name.
+    #[serde(default)]
+    pub fqdn: Option<String>,
     /// The issuer's ACME directory URL. There is no built-in default.
     pub directory_url: String,
-    /// Lowercase-hex Ed25519 seed of the key that owns `fqdn` (for a router's
-    /// own front desk, its node identity key). It signs the issuance
-    /// authorization and is never sent anywhere.
-    pub owner_key_file: PathBuf,
     pub dns: DnsConfig,
     #[serde(default = "default_account_key")]
     pub account_key_file: PathBuf,
@@ -169,11 +172,21 @@ pub enum Outcome {
     Offline,
     /// The system clock is not set yet.
     ClockUnset,
+    /// The node has no front desk name (no guild, or no readable identity
+    /// key). Nothing was attempted and nothing is counted as failing.
+    NoName(NoName),
+    /// The configured `fqdn` is not the name this node derives. Nothing is
+    /// issued until the configuration is fixed or the line removed.
+    NameRefused(String),
     Failed(String),
 }
 
 pub struct Node {
     config: NodeConfig,
+    front_desk: FrontDesk,
+    /// The name the status record was last written for, so a name the node
+    /// no longer has (guild changed or removed) is taken out of the record.
+    published: Option<String>,
     /// When the issuer's renewal information was last read (Unix seconds).
     renewal_info_checked: Option<u64>,
     issuer_asked: bool,
@@ -186,20 +199,22 @@ pub fn unix_now() -> u64 {
 }
 
 impl Node {
-    pub fn load(path: &Path) -> Result<Self, NodeError> {
+    pub fn load(path: &Path, front_desk: FrontDesk) -> Result<Self, NodeError> {
         let invalid = |detail: String| NodeError::Config(path.to_owned(), detail);
         let bytes = fs::read(path).map_err(|error| invalid(error.to_string()))?;
         let config: NodeConfig =
             serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
-        if config.fqdn.is_empty() || config.zone.is_empty() || config.directory_url.is_empty() {
-            return Err(invalid("fqdn, zone and directory_url are required".into()));
+        if config.directory_url.is_empty() {
+            return Err(invalid("directory_url is required".into()));
         }
-        Ok(Self::new(config))
+        Ok(Self::new(config, front_desk))
     }
 
-    pub fn new(config: NodeConfig) -> Self {
+    pub fn new(config: NodeConfig, front_desk: FrontDesk) -> Self {
         Self {
             config,
+            front_desk,
+            published: None,
             renewal_info_checked: None,
             issuer_asked: false,
         }
@@ -207,6 +222,20 @@ impl Node {
 
     pub fn config(&self) -> &NodeConfig {
         &self.config
+    }
+
+    pub fn front_desk(&self) -> &FrontDesk {
+        &self.front_desk
+    }
+
+    /// The name to work on this pass, with the key that owns it.
+    fn identity(&self) -> Result<(SigningKey, String), Outcome> {
+        let (key, name) = self.front_desk.identity().map_err(Outcome::NoName)?;
+        if let Some(configured) = &self.config.fqdn {
+            check_front_desk_name(configured, &name)
+                .map_err(|mismatch| Outcome::NameRefused(mismatch.to_string()))?;
+        }
+        Ok((key, name))
     }
 
     fn paths(&self) -> TlsPaths {
@@ -233,15 +262,36 @@ impl Node {
     /// Keep this name's entry in the record `https_status` reads. Other
     /// names' entries are left alone. The status directory is usually a
     /// tmpfs, so this is rewritten on every pass.
-    fn write_status(&self, installed: Option<&CertInfo>, state: &RenewalState) {
+    fn write_status(
+        &mut self,
+        fqdn: Option<&str>,
+        installed: Option<&CertInfo>,
+        state: &RenewalState,
+    ) {
         let mut records: Vec<Value> = fs::read(&self.config.status_file)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        records.retain(|record| record["fqdn"] != self.config.fqdn.as_str());
-        if let Some(leaf) = installed {
+        let before = records.len();
+        // This name's entry, and the entry of any name this node had before:
+        // the one this process last wrote, or (after a restart) any other
+        // name under this node's key label, i.e. a house it has left.
+        let key_label = fqdn.and_then(|name| name.split('.').next());
+        records.retain(|record| {
+            record["fqdn"].as_str().is_none_or(|name| {
+                Some(name) != fqdn
+                    && Some(name) != self.published.as_deref()
+                    && name.split('.').next() != key_label
+            })
+        });
+        if fqdn.is_none() && records.len() == before {
+            // No name and nothing of ours to take out: leave the file alone.
+            return;
+        }
+        self.published = fqdn.map(str::to_owned);
+        if let (Some(fqdn), Some(leaf)) = (fqdn, installed) {
             records.push(json!({
-                "fqdn": self.config.fqdn,
+                "fqdn": fqdn,
                 "not_after": leaf.not_after,
                 "last_renewal_failed": state.failing(),
             }));
@@ -294,31 +344,19 @@ impl Node {
         })
     }
 
-    fn owner_key(&self) -> Result<SigningKey, String> {
-        // Report the kind of failure only: never echo file contents.
-        let text = fs::read_to_string(&self.config.owner_key_file)
-            .map_err(|error| format!("owner key file: {}", error.kind()))?;
-        let bytes = data_encoding::HEXLOWER
-            .decode(text.trim().as_bytes())
-            .ok()
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .ok_or("owner key file is not a 32-byte lowercase hex seed")?;
-        Ok(SigningKey::from_bytes(&bytes))
-    }
-
     /// One whole order. Returns the installed leaf, or the error text and
-    /// any hold the issuer asked for.
+    /// any hold the issuer asked for. `owner` is the key `fqdn` derives from.
     fn issue(
         &self,
         mut directory: HttpsDirectory,
+        owner: SigningKey,
+        fqdn: &str,
         replacing: Option<&CertInfo>,
         now: u64,
     ) -> Result<CertInfo, (String, Option<u64>)> {
-        let fqdn = &self.config.fqdn;
         let plain = |error: String| (error, None);
-        let owner = self.owner_key().map_err(plain)?;
         let writer = self.writer().map_err(plain)?;
-        let mut gate = DnsChallengeGate::new(self.config.zone.clone(), writer)
+        let mut gate = DnsChallengeGate::new(self.front_desk.zone().to_owned(), writer)
             .map_err(|error| plain(error.to_string()))?;
 
         directory.set_replaces(replacing);
@@ -376,9 +414,18 @@ impl Node {
         if now < EARLIEST_SANE_CLOCK {
             return Outcome::ClockUnset;
         }
+        let (owner, fqdn) = match self.identity() {
+            Ok(identity) => identity,
+            Err(outcome) => {
+                // No name, or a refused one: show no certificate for a name
+                // this node does not have, and ask nobody for anything.
+                self.write_status(None, None, &RenewalState::default());
+                return outcome;
+            }
+        };
         let mut state = self.state();
-        let installed = install::installed(&self.paths(), &self.config.fqdn);
-        self.write_status(installed.as_ref(), &state);
+        let installed = install::installed(&self.paths(), &fqdn);
+        self.write_status(Some(&fqdn), installed.as_ref(), &state);
         let view = installed.as_ref().map(|leaf| Installed {
             not_before: leaf.not_before,
             not_after: leaf.not_after,
@@ -422,19 +469,26 @@ impl Node {
                     }
                     _ => None,
                 };
-                return self.fail(&mut state, installed.as_ref(), now, error.to_string(), hold);
+                return self.fail(
+                    &fqdn,
+                    &mut state,
+                    installed.as_ref(),
+                    now,
+                    error.to_string(),
+                    hold,
+                );
             }
         };
-        tracing::info!(fqdn = %self.config.fqdn, ?reason, "requesting HTTPS certificate");
-        match self.issue(directory, installed.as_ref(), now) {
+        tracing::info!(%fqdn, ?reason, "requesting HTTPS certificate");
+        match self.issue(directory, owner, &fqdn, installed.as_ref(), now) {
             Ok(leaf) => {
                 state.record_success(now);
                 self.issuer_asked = false;
                 self.renewal_info_checked = None;
                 self.save_state(&state);
-                self.write_status(Some(&leaf), &state);
+                self.write_status(Some(&fqdn), Some(&leaf), &state);
                 tracing::info!(
-                    fqdn = %self.config.fqdn,
+                    %fqdn,
                     not_after = leaf.not_after,
                     "HTTPS certificate installed"
                 );
@@ -443,12 +497,15 @@ impl Node {
                     not_after: leaf.not_after,
                 }
             }
-            Err((error, hold)) => self.fail(&mut state, installed.as_ref(), now, error, hold),
+            Err((error, hold)) => {
+                self.fail(&fqdn, &mut state, installed.as_ref(), now, error, hold)
+            }
         }
     }
 
     fn fail(
-        &self,
+        &mut self,
+        fqdn: &str,
         state: &mut RenewalState,
         installed: Option<&CertInfo>,
         now: u64,
@@ -457,9 +514,9 @@ impl Node {
     ) -> Outcome {
         state.record_failure(now, &error, issuer_hold);
         self.save_state(state);
-        self.write_status(installed, state);
+        self.write_status(Some(fqdn), installed, state);
         tracing::warn!(
-            fqdn = %self.config.fqdn,
+            %fqdn,
             %error,
             retry_not_before = state.retry_not_before,
             "HTTPS certificate request failed"
@@ -476,7 +533,9 @@ impl Node {
                 // that jumped and re-reads renewal information on schedule.
                 Outcome::Waiting { until, .. } => until.saturating_sub(now).clamp(60, 3600),
                 Outcome::Offline => 600,
-                Outcome::ClockUnset => 60,
+                // A guild may be assigned at any time; look again soon.
+                Outcome::ClockUnset | Outcome::NoName(_) => 60,
+                Outcome::NameRefused(_) => 3600,
                 Outcome::Issued { .. } | Outcome::Failed(_) => 300,
             };
             std::thread::sleep(Duration::from_secs(pause));
@@ -489,16 +548,29 @@ mod tests {
     use super::*;
     use crate::cert::{fixtures::self_signed, pem};
 
-    const NAME: &str = "host.mesh.example.net";
+    // RFC 8032 test 1 seed (node label c5vttf3657cgyshy) in guild 11 x 32
+    // (mesh label qevsfcwk), zone mesh.example.net.
+    const SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    const GUILD: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const NAME: &str = "c5vttf3657cgyshy.qevsfcwk.mesh.example.net";
     // Inside the fixture certificate's validity (2025-01-02 .. 2025-04-02).
     const NOW: u64 = 1_735_790_400 + 86_400;
 
-    fn node(dir: &Path, directory_url: &str) -> Node {
-        let config = json!({
-            "fqdn": NAME,
-            "zone": "mesh.example.net",
+    fn front_desk(dir: &Path) -> FrontDesk {
+        FrontDesk::new(
+            dir.join("secret"),
+            dir.join("house-guild-id"),
+            Some("mesh.example.net"),
+        )
+        .unwrap()
+    }
+
+    /// A node with its identity key and a house, configured with `extra`.
+    fn node_with(dir: &Path, directory_url: &str, extra: Value) -> Node {
+        fs::write(dir.join("secret"), format!("{SEED}\n")).unwrap();
+        fs::write(dir.join("house-guild-id"), GUILD).unwrap();
+        let mut config = json!({
             "directory_url": directory_url,
-            "owner_key_file": dir.join("owner.key"),
             "dns": {"provider": "challtestsrv", "management_url": "http://127.0.0.1:1"},
             "account_key_file": dir.join("account.p8"),
             "tls_cert": dir.join("hello.crt"),
@@ -506,9 +578,16 @@ mod tests {
             "state_file": dir.join("state.json"),
             "status_file": dir.join("var/run/mjolnir/https-names.json"),
         });
+        for (key, value) in extra.as_object().unwrap() {
+            config[key] = value.clone();
+        }
         let path = dir.join("https.json");
         fs::write(&path, config.to_string()).unwrap();
-        Node::load(&path).unwrap()
+        Node::load(&path, front_desk(dir)).unwrap()
+    }
+
+    fn node(dir: &Path, directory_url: &str) -> Node {
+        node_with(dir, directory_url, json!({}))
     }
 
     fn install_fixture(node: &Node) -> CertInfo {
@@ -539,12 +618,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("https.json");
         let base = json!({
-            "fqdn": NAME, "zone": "mesh.example.net",
-            "owner_key_file": "/x", "directory_url": "https://ca.example/dir",
+            "directory_url": "https://ca.example/dir",
             "dns": {"provider": "cloudflare", "zone_id": "abc", "token_file": "/t"},
         });
         fs::write(&path, base.to_string()).unwrap();
-        let node = Node::load(&path).unwrap();
+        let node = Node::load(&path, FrontDesk::default()).unwrap();
         assert_eq!(node.config.tls_cert, Path::new("/etc/mjolnir/hello.crt"));
         assert_eq!(node.config.tls_key, Path::new("/etc/mjolnir/hello.key"));
         assert_eq!(
@@ -558,14 +636,29 @@ mod tests {
             .unwrap()
             .remove("directory_url");
         fs::write(&path, without_issuer.to_string()).unwrap();
-        assert!(Node::load(&path).is_err(), "no built-in issuer default");
+        assert!(
+            Node::load(&path, FrontDesk::default()).is_err(),
+            "no built-in issuer default"
+        );
 
         // A secret pasted into the config, instead of a file path, is refused.
         let mut inline_token = base.clone();
         inline_token["dns"]["token"] = json!("secret");
         fs::write(&path, inline_token.to_string()).unwrap();
-        assert!(Node::load(&path).is_err());
-        assert!(Node::load(&dir.path().join("absent.json")).is_err());
+        assert!(Node::load(&path, FrontDesk::default()).is_err());
+        assert!(Node::load(&dir.path().join("absent.json"), FrontDesk::default()).is_err());
+
+        // The name, the zone and the owner key are not configuration any
+        // more; a config that still names the zone or the key is refused.
+        for (key, value) in [
+            ("zone", json!("mesh.example.net")),
+            ("owner_key_file", json!("/etc/mjolnir/secret")),
+        ] {
+            let mut stale = base.clone();
+            stale[key] = value;
+            fs::write(&path, stale.to_string()).unwrap();
+            assert!(Node::load(&path, FrontDesk::default()).is_err(), "{key}");
+        }
     }
 
     #[test]
@@ -653,21 +746,84 @@ mod tests {
     }
 
     #[test]
+    fn node_without_a_guild_makes_no_attempt_and_a_guild_appearing_later_brings_the_name_up() {
+        let dir = tempfile::tempdir().unwrap();
+        // The issuer URL is plain HTTP to a non-loopback host, which fails at
+        // once if anything tries to reach it: "Failed" would prove an attempt.
+        let mut node = node(dir.path(), "http://ca.example/dir");
+        let guild = dir.path().join("house-guild-id");
+        fs::remove_file(&guild).unwrap();
+
+        assert_eq!(node.run_once(NOW), Outcome::NoName(NoName::NoGuild));
+        assert!(!node.config.state_file.exists(), "no failure was recorded");
+        assert!(!node.config.status_file.exists(), "no record for no name");
+        assert!(
+            !node.config.account_key_file.exists(),
+            "no ACME account made"
+        );
+
+        // The guild is written while the loop runs: the next pass has a name
+        // and works on it (here it fails, because the issuer is fake).
+        fs::write(&guild, GUILD).unwrap();
+        assert!(matches!(node.run_once(NOW), Outcome::Failed(_)));
+        assert_eq!(status(&node), json!([]));
+
+        // With a certificate for that name installed, the record names it.
+        let leaf = install_fixture(&node);
+        node.run_once(NOW + 3600);
+        assert_eq!(status(&node)[0]["fqdn"], NAME);
+        assert_eq!(status(&node)[0]["not_after"], leaf.not_after);
+
+        // Moved to another house: the old name's record is taken out, and the
+        // certificate for it is not counted as this node's.
+        fs::write(&guild, "22".repeat(32)).unwrap();
+        node.run_once(NOW + 7200);
+        assert_eq!(status(&node), json!([]));
+
+        // The same after a restart, which forgets what it last wrote.
+        fs::write(&guild, GUILD).unwrap();
+        node.run_once(NOW + 3600);
+        assert_eq!(status(&node)[0]["fqdn"], NAME);
+        let mut restarted =
+            Node::load(&dir.path().join("https.json"), front_desk(dir.path())).unwrap();
+        fs::write(&guild, "22".repeat(32)).unwrap();
+        restarted.run_once(NOW + 7200);
+        assert_eq!(status(&restarted), json!([]));
+
+        // Left every house: nothing is attempted.
+        fs::remove_file(&guild).unwrap();
+        assert_eq!(node.run_once(NOW), Outcome::NoName(NoName::NoGuild));
+    }
+
+    #[test]
+    fn node_refuses_a_hand_written_name_that_is_not_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for (stale, part) in [
+            // Another key's label (this key's app label).
+            ("74m6o7vk72fhhy42.qevsfcwk.mesh.example.net", "key label"),
+            // A house this node is not in.
+            ("c5vttf3657cgyshy.r54kslfk.mesh.example.net", "mesh label"),
+            ("c5vttf3657cgyshy.qevsfcwk.mesh.worldtree.network", "zone"),
+        ] {
+            let mut node = node_with(dir.path(), "http://ca.example/dir", json!({"fqdn": stale}));
+            let Outcome::NameRefused(why) = node.run_once(NOW) else {
+                panic!("{stale} was not refused");
+            };
+            assert!(why.contains(part), "{why}");
+            assert!(!node.config.state_file.exists(), "nothing attempted");
+        }
+        // The node's own name, written out, is accepted (and then attempted).
+        let mut node = node_with(dir.path(), "http://ca.example/dir", json!({"fqdn": NAME}));
+        assert!(matches!(node.run_once(NOW), Outcome::Failed(_)));
+    }
+
+    #[test]
     fn node_owner_key_errors_never_echo_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let node = node(dir.path(), &dead_url());
-        assert_eq!(
-            node.owner_key().err().unwrap(),
-            "owner key file: entity not found"
-        );
-        fs::write(&node.config.owner_key_file, "SECRETSECRET").unwrap();
-        let error = node.owner_key().err().unwrap();
-        assert!(!error.contains("SECRET"), "{error}");
-        fs::write(
-            &node.config.owner_key_file,
-            format!("{}\n", "ab".repeat(32)),
-        )
-        .unwrap();
-        assert!(node.owner_key().is_ok());
+        let mut node = node(dir.path(), &dead_url());
+        fs::write(dir.path().join("secret"), "SECRETSECRET").unwrap();
+        let outcome = node.run_once(NOW);
+        assert!(matches!(outcome, Outcome::NoName(NoName::NodeKey(_))));
+        assert!(!format!("{outcome:?}").contains("SECRET"));
     }
 }

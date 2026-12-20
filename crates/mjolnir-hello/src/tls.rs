@@ -1,16 +1,18 @@
 //! Optional HTTPS origin. HTTP remains available even without TLS material.
 //!
-//! The listener is supervised: it starts when a certificate and key appear,
-//! and restarts on the same address when they are replaced, so a first
-//! certificate or a renewal takes effect without restarting the process.
+//! The listener is supervised: it starts when the node has a name (node key
+//! and guild, see `FrontDesk`) and a certificate for it, and restarts on the
+//! same address when either changes, so a first certificate, a renewal or a
+//! guild assignment takes effect without restarting the process.
 
 use std::{
     error::Error,
     fs, io,
     sync::mpsc::{self, RecvTimeoutError},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
+use mjolnir_mesh::https_front_desk::{FrontDesk, check_front_desk_name};
 use tiny_http::{Request, Response, Server, SslConfig};
 
 use crate::config::Config;
@@ -41,7 +43,7 @@ impl Origin {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "--tls-name must be one <16-character key label>.<mesh-label>.<zone> DNS origin",
+                "the TLS name must be one <16-character key label>.<mesh-label>.<zone> DNS origin",
             )
             .into());
         }
@@ -74,18 +76,54 @@ impl Origin {
     }
 }
 
-/// Missing flags or either missing PEM file leave TLS off, without binding.
-pub fn start(config: &Config) -> Result<Option<(Server, Origin)>, TlsError> {
+/// What the TLS listener would serve right now, read in one go so that what
+/// is compared and what is served are the same bytes.
+#[derive(Debug, PartialEq, Eq)]
+enum Material {
+    /// Nothing to serve: no TLS flags, no name (no guild, no node key), no
+    /// certificate, or a certificate for a name this node no longer has.
+    Off,
+    /// The key and chain on disk are not a pair: an install caught between
+    /// its two renames. Whatever is serving keeps serving.
+    Unsettled,
+    Ready {
+        name: String,
+        cert: Vec<u8>,
+        key: Vec<u8>,
+    },
+}
+
+/// Read the name and the pair. A `--tls-name` that is not the derived name is
+/// an error, so TLS stays off rather than serving a name the node does not
+/// own.
+fn material(config: &Config, desk: &FrontDesk) -> Result<Material, TlsError> {
     let (Some(cert), Some(key)) = (&config.tls_cert, &config.tls_key) else {
-        return Ok(None);
+        return Ok(Material::Off);
     };
-    if !cert.is_file() || !key.is_file() {
-        return Ok(None);
+    let Ok(name) = desk.name() else {
+        return Ok(Material::Off);
+    };
+    if let Some(configured) = &config.tls_name {
+        check_front_desk_name(configured, &name)
+            .map_err(|mismatch| io::Error::new(io::ErrorKind::InvalidInput, mismatch))?;
     }
-    let name = config
-        .tls_name
-        .as_deref()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "TLS requires --tls-name"))?;
+    let (Ok(cert), Ok(key)) = (fs::read(cert), fs::read(key)) else {
+        return Ok(Material::Off);
+    };
+    Ok(match mjolnir_acme::install::pair(&cert, &key) {
+        None => Material::Unsettled,
+        Some(leaf) if !leaf.covers(&name) => Material::Off,
+        Some(_) => Material::Ready { name, cert, key },
+    })
+}
+
+/// Bind the TLS listener for one name and pair.
+fn start(
+    config: &Config,
+    name: &str,
+    cert: &[u8],
+    key: &[u8],
+) -> Result<(Server, Origin), TlsError> {
     let mut origin = Origin::new(name, 443)?;
     let bind = match &config.tls_bind {
         Some(bind) => bind.clone(),
@@ -99,8 +137,8 @@ pub fn start(config: &Config) -> Result<Option<(Server, Origin)>, TlsError> {
     let server = Server::https(
         &bind,
         SslConfig {
-            certificate: fs::read(cert)?,
-            private_key: fs::read(key)?,
+            certificate: cert.to_vec(),
+            private_key: key.to_vec(),
         },
     )?;
     origin.port = server
@@ -109,65 +147,84 @@ pub fn start(config: &Config) -> Result<Option<(Server, Origin)>, TlsError> {
         .expect("TCP TLS listener")
         .port();
     tracing::info!(%bind, name = %origin.name, "mjolnir-hello TLS listening");
-    Ok(Some((server, origin)))
+    Ok((server, origin))
 }
 
-/// What is on disk right now: size and modification time of both files, or
-/// `None` while either is missing. An atomic replace always changes it.
-fn stamp(config: &Config) -> Option<[(u64, SystemTime); 2]> {
-    let one = |path: &std::path::Path| {
-        let metadata = fs::metadata(path).ok()?;
-        Some((metadata.len(), metadata.modified().ok()?))
-    };
-    Some([
-        one(config.tls_cert.as_deref()?)?,
-        one(config.tls_key.as_deref()?)?,
-    ])
-}
-
-/// Keep the TLS listener matched to the material on disk, forever. `serve`
-/// handles requests until the server is unblocked. Returns at once when TLS
-/// is not configured. The plain-HTTP listener is never touched.
-pub fn supervise(config: &Config, poll: Duration, serve: impl Fn(&Server, &Origin) + Sync) {
+/// Keep the TLS listener matched to the node's name and the pair on disk,
+/// forever. `serve` handles requests until the server is unblocked. Returns
+/// at once when TLS is not configured. The plain-HTTP listener is never
+/// touched.
+///
+/// The listener restarts when the name changes (a guild assigned, changed or
+/// removed) or a new whole pair lands. A half-installed pair is waited out
+/// rather than served, so one renewal is one restart.
+pub fn supervise(
+    config: &Config,
+    desk: &FrontDesk,
+    poll: Duration,
+    serve: impl Fn(&Server, &Origin) + Sync,
+) {
     if config.tls_cert.is_none() || config.tls_key.is_none() {
         return;
     }
     let mut reported = false;
-    loop {
-        let loaded = stamp(config);
-        match start(config) {
-            Ok(Some((server, origin))) => {
-                reported = false;
-                let (done, finished) = mpsc::channel::<()>();
-                std::thread::scope(|scope| {
-                    let server = &server;
-                    scope.spawn(move || {
-                        // Wake every `poll`; stop as soon as serving ends.
-                        while finished.recv_timeout(poll) == Err(RecvTimeoutError::Timeout) {
-                            if stamp(config) != loaded {
-                                tracing::info!("TLS certificate changed on disk; reloading");
-                                server.unblock();
-                                return;
-                            }
-                        }
-                    });
-                    serve(server, &origin);
-                    drop(done);
-                });
-                // Dropping the server closes the listener; the next turn
-                // binds again with whatever is on disk now.
-            }
-            Ok(None) => std::thread::sleep(poll),
-            Err(err) => {
-                // A half-replaced pair or a port not yet released: say so
-                // once, then keep trying quietly.
-                if !reported {
-                    tracing::warn!(%err, "TLS listener not started; will retry");
-                    reported = true;
-                }
-                std::thread::sleep(poll.min(Duration::from_secs(1)));
-            }
+    // Say so once, then keep trying quietly.
+    let report = |reported: &mut bool, err: &TlsError| {
+        if !*reported {
+            tracing::warn!(%err, "TLS listener not started; will retry");
+            *reported = true;
         }
+    };
+    loop {
+        let loaded = match material(config, desk) {
+            Ok(Material::Ready { name, cert, key }) => (name, cert, key),
+            Ok(Material::Off | Material::Unsettled) => {
+                std::thread::sleep(poll);
+                continue;
+            }
+            Err(err) => {
+                report(&mut reported, &err);
+                std::thread::sleep(poll);
+                continue;
+            }
+        };
+        let (server, origin) = match start(config, &loaded.0, &loaded.1, &loaded.2) {
+            Ok(started) => started,
+            Err(err) => {
+                // A port not yet released: retry soon.
+                report(&mut reported, &err);
+                std::thread::sleep(poll.min(Duration::from_secs(1)));
+                continue;
+            }
+        };
+        reported = false;
+        let (done, finished) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let server = &server;
+            let loaded = &loaded;
+            scope.spawn(move || {
+                // Wake every `poll`; stop as soon as serving ends.
+                while finished.recv_timeout(poll) == Err(RecvTimeoutError::Timeout) {
+                    let now = material(config, desk);
+                    let changed = match &now {
+                        Ok(Material::Unsettled) => false,
+                        Ok(Material::Ready { name, cert, key }) => {
+                            (name, cert, key) != (&loaded.0, &loaded.1, &loaded.2)
+                        }
+                        Ok(Material::Off) | Err(_) => true,
+                    };
+                    if changed {
+                        tracing::info!("TLS name or certificate changed; reloading");
+                        server.unblock();
+                        return;
+                    }
+                }
+            });
+            serve(server, &origin);
+            drop(done);
+        });
+        // Dropping the server closes the listener; the next turn binds again
+        // with whatever is current now.
     }
 }
 
@@ -177,13 +234,70 @@ mod tests {
     use clap::Parser;
     use tiny_http::Header;
 
-    const NAME: &str = "abcdefghijklmnop.qevsfcwk.mesh.worldtree.network";
+    // RFC 8032 test 1 seed (node label c5vttf3657cgyshy) in guild 11 x 32
+    // (mesh label qevsfcwk), project zone.
+    const SEED: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    const GUILD: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const NAME: &str = "c5vttf3657cgyshy.qevsfcwk.mesh.worldtree.network";
+
+    /// A node directory with an identity seed and a house.
+    fn node_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("secret"), format!("{SEED}\n")).unwrap();
+        fs::write(dir.path().join("house-guild-id"), GUILD).unwrap();
+        dir
+    }
+
+    /// hello's flags for a node in `dir`, plus `extra`.
+    fn config_in(dir: &std::path::Path, extra: &[&str]) -> Config {
+        let (cert, key) = (dir.join("hello.crt"), dir.join("hello.key"));
+        let (secret, guild) = (dir.join("secret"), dir.join("house-guild-id"));
+        let mut args = vec![
+            "hello",
+            "--tls-cert",
+            cert.to_str().unwrap(),
+            "--tls-key",
+            key.to_str().unwrap(),
+            "--node-secret",
+            secret.to_str().unwrap(),
+            "--house-guild-file",
+            guild.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        Config::parse_from(args)
+    }
+
+    fn put_pair(dir: &std::path::Path, name: &str) {
+        use mjolnir_acme::{
+            cert::{HostKey, fixtures::self_signed_pem},
+            install::{TlsPaths, install},
+        };
+        let key = HostKey::generate().unwrap();
+        let chain = self_signed_pem(&key, name, "250102040000Z", "20250402040000Z");
+        let paths = TlsPaths {
+            cert: dir.join("hello.crt"),
+            key: dir.join("hello.key"),
+        };
+        install(&paths, chain.as_bytes(), &key, name, 1_735_790_400 + 86_400).unwrap();
+    }
+
+    fn is_ready(material: Result<Material, TlsError>) -> bool {
+        matches!(material, Ok(Material::Ready { .. }))
+    }
 
     #[test]
     fn tls_origin_optional_flags_and_default_paths() {
         let config = Config::parse_from(["hello"]);
         assert_eq!(config.bind, "127.0.0.1:8080");
-        assert!(start(&config).unwrap().is_none());
+        let desk = config.front_desk().unwrap();
+        assert_eq!(material(&config, &desk).unwrap(), Material::Off);
+        // The router layout: meshd's seed, the guild file, the project zone.
+        assert_eq!(desk, FrontDesk::default());
+        assert!(
+            Config::parse_from(["hello", "--https-zone", "Not A Zone"])
+                .front_desk()
+                .is_err()
+        );
         let config = Config::parse_from(["hello", "--tls-cert", "--tls-key"]);
         assert_eq!(
             config.tls_cert.unwrap().to_str(),
@@ -197,29 +311,67 @@ mod tests {
 
     #[test]
     fn tls_origin_missing_files_leave_tls_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let cert = dir.path().join("hello.crt");
-        let key = dir.path().join("hello.key");
-        let config = Config::parse_from([
-            "hello",
-            "--tls-cert",
-            cert.to_str().unwrap(),
-            "--tls-key",
-            key.to_str().unwrap(),
-            "--tls-name",
-            NAME,
-            "--tls-bind",
-            "invalid-bind",
-        ]);
-        assert!(start(&config).unwrap().is_none());
+        let dir = node_dir();
+        let (cert, key) = (dir.path().join("hello.crt"), dir.path().join("hello.key"));
+        let config = config_in(dir.path(), &["--tls-bind", "invalid-bind"]);
+        let desk = config.front_desk().unwrap();
+        let off = |config: &Config| material(config, &desk).unwrap() == Material::Off;
+        assert!(off(&config));
         fs::write(&cert, "not a certificate").unwrap();
-        assert!(start(&config).unwrap().is_none());
+        assert!(off(&config));
         fs::remove_file(&cert).unwrap();
         fs::write(&key, "not a key").unwrap();
-        assert!(start(&config).unwrap().is_none());
+        assert!(off(&config));
+        // Both present but not a pair: an install in flight, not "off".
+        fs::write(&cert, "not a certificate").unwrap();
+        assert_eq!(material(&config, &desk).unwrap(), Material::Unsettled);
         let mut config = config;
         config.tls_key = None;
-        assert!(start(&config).unwrap().is_none());
+        assert!(off(&config));
+    }
+
+    #[test]
+    fn tls_name_is_derived_from_the_node_key_and_guild() {
+        let dir = node_dir();
+        let guild = dir.path().join("house-guild-id");
+        let config = config_in(dir.path(), &[]);
+        let desk = config.front_desk().unwrap();
+        put_pair(dir.path(), NAME);
+        let Material::Ready { name, .. } = material(&config, &desk).unwrap() else {
+            panic!("a certificate for the derived name is served");
+        };
+        assert_eq!(name, NAME);
+
+        // No guild: no name, so no TLS, certificate or not.
+        fs::remove_file(&guild).unwrap();
+        assert_eq!(material(&config, &desk).unwrap(), Material::Off);
+        // The guild appears while hello runs: the name comes up.
+        fs::write(&guild, GUILD).unwrap();
+        assert!(is_ready(material(&config, &desk)));
+        // Moved to another house: the certificate is for a name this node no
+        // longer has, so nothing is served until one for the new name lands.
+        fs::write(&guild, "22".repeat(32)).unwrap();
+        assert_eq!(material(&config, &desk).unwrap(), Material::Off);
+        let moved = desk.name().unwrap();
+        put_pair(dir.path(), &moved);
+        assert!(is_ready(material(&config, &desk)));
+        fs::write(&guild, GUILD).unwrap();
+
+        // A hand-written name is checked, never used: equal is fine...
+        put_pair(dir.path(), NAME);
+        assert!(is_ready(material(
+            &config_in(dir.path(), &["--tls-name", NAME]),
+            &desk
+        )));
+        // ...a name for another key or another house is refused.
+        for wrong in [
+            "74m6o7vk72fhhy42.qevsfcwk.mesh.worldtree.network",
+            "c5vttf3657cgyshy.r54kslfk.mesh.worldtree.network",
+            "c5vttf3657cgyshy.qevsfcwk.mesh.example.net",
+        ] {
+            let config = config_in(dir.path(), &["--tls-name", wrong]);
+            assert!(material(&config, &desk).is_err(), "{wrong}");
+        }
     }
 
     #[test]
@@ -274,11 +426,15 @@ mod tests {
         assert!(script.contains("'/etc/mjolnir/hello.crt'"));
         assert!(script.contains("'/etc/mjolnir/hello.key'"));
         assert!(script.contains("[ -f \"$tls_cert\" ] && [ -f \"$tls_key\" ]"));
+        assert!(script.contains("--tls-cert \"$tls_cert\" --tls-key \"$tls_key\""));
+        // The name is derived on the node from these, never written down.
+        assert!(!script.contains("tls_name"));
+        assert!(script.contains("--node-secret \"$secret_file\""));
         assert!(
-            script.contains(
-                "--tls-cert \"$tls_cert\" --tls-key \"$tls_key\" --tls-name \"$tls_name\""
-            )
+            script.contains("config_get secret_file    meshd secret_file  '/etc/mjolnir/secret'")
         );
+        assert!(script.contains("config_get https_zone     https zone         ''"));
+        assert!(script.contains("--https-zone \"$https_zone\""));
         assert!(script.contains("for keep_path in \"$tls_cert\" \"$tls_key\""));
         // Issuance is opt-in, and its account key and state survive sysupgrade.
         assert!(script.contains("config_get https_config   hello https_config    ''"));
@@ -359,27 +515,21 @@ mod tests {
         };
         use std::sync::{Arc, Mutex};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = node_dir();
         let paths = TlsPaths {
             cert: dir.path().join("hello.crt"),
             key: dir.path().join("hello.key"),
         };
         // The supervisor never returns; give it a config that outlives the test.
-        let config: &'static Config = Box::leak(Box::new(Config::parse_from([
-            "hello",
-            "--tls-cert",
-            paths.cert.to_str().unwrap(),
-            "--tls-key",
-            paths.key.to_str().unwrap(),
-            "--tls-name",
-            NAME,
-            "--tls-bind",
-            "127.0.0.1:0",
-        ])));
+        let config: &'static Config = Box::leak(Box::new(config_in(
+            dir.path(),
+            &["--tls-bind", "127.0.0.1:0"],
+        )));
+        let desk: &'static FrontDesk = Box::leak(Box::new(config.front_desk().unwrap()));
         let ports = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&ports);
         std::thread::spawn(move || {
-            supervise(config, Duration::from_millis(40), |server, origin| {
+            supervise(config, desk, Duration::from_millis(40), |server, origin| {
                 seen.lock().unwrap().push(origin.port);
                 for request in server.incoming_requests() {
                     if let Some(request) = origin.check_request(request) {
@@ -415,9 +565,22 @@ mod tests {
         assert!(presented_leaf(listener(1)) == first);
 
         // Renewal: a new key and chain replace the old; the listener follows.
+        // The install renames the key before the chain; the half-replaced
+        // pair in between is never served, so this is exactly one restart
+        // (bead mjolnir-mesh-7fj8: listener 2 used to be that transient one).
         let second = put(&HostKey::generate().unwrap());
         assert!(second != first);
         assert!(presented_leaf(listener(2)) == second);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(ports.lock().unwrap().len(), 2, "one renewal, one restart");
+
+        // The node leaves its house: the listener goes. Back in: it returns.
+        let guild = dir.path().join("house-guild-id");
+        fs::remove_file(&guild).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(ports.lock().unwrap().len(), 2, "no name, no listener");
+        fs::write(&guild, GUILD).unwrap();
+        assert!(presented_leaf(listener(3)) == second);
     }
 
     /// The whole path on one machine against Pebble: no certificate, issue,
@@ -434,6 +597,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let owner = ed25519_dalek::SigningKey::from_bytes(&[0x3c; 32]);
+        fs::write(root.join("house-guild-id"), GUILD).unwrap();
         let name = format!(
             "{}.qevsfcwk.mesh.example.net",
             mjolnir_mesh::https_label(
@@ -447,11 +611,10 @@ mod tests {
         )
         .unwrap();
         let (cert, key) = (root.join("hello.crt"), root.join("hello.key"));
+        // No name, zone or key in the issuance config: hello's front desk
+        // gives both the listener and the issuance loop the same derived name.
         let mut settings = serde_json::json!({
-            "fqdn": name,
-            "zone": "mesh.example.net",
             "directory_url": variable("PEBBLE_DIRECTORY_URL"),
-            "owner_key_file": root.join("node.secret"),
             "dns": {"provider": "challtestsrv",
                     "management_url": variable("PEBBLE_CHALLTESTSRV_URL")},
             "extra_roots_file": variable("PEBBLE_ROOT_PEM"),
@@ -473,15 +636,21 @@ mod tests {
             cert.to_str().unwrap(),
             "--tls-key",
             key.to_str().unwrap(),
-            "--tls-name",
-            &name,
+            "--node-secret",
+            root.join("node.secret").to_str().unwrap(),
+            "--house-guild-file",
+            root.join("house-guild-id").to_str().unwrap(),
+            "--https-zone",
+            "mesh.example.net",
             "--tls-bind",
             "127.0.0.1:0",
         ])));
+        let desk: &'static FrontDesk = Box::leak(Box::new(config.front_desk().unwrap()));
+        assert_eq!(desk.name().unwrap(), name);
         let ports = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&ports);
         std::thread::spawn(move || {
-            supervise(config, Duration::from_millis(40), |server, origin| {
+            supervise(config, desk, Duration::from_millis(40), |server, origin| {
                 seen.lock().unwrap().push(origin.port);
                 for request in server.incoming_requests() {
                     if let Some(request) = origin.check_request(request) {
@@ -493,7 +662,7 @@ mod tests {
 
         // The listener is already supervising an empty directory when the
         // certificate arrives, as on a node getting its first one.
-        let outcome = Node::load(&root.join("https.json"))
+        let outcome = Node::load(&root.join("https.json"), desk.clone())
             .unwrap()
             .run_once(unix_now());
         assert!(matches!(outcome, Outcome::Issued { .. }), "{outcome:?}");

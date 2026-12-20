@@ -38,6 +38,7 @@ pub mod heal;
 pub mod https_acme;
 pub mod https_alias;
 pub mod https_dns;
+pub mod https_front_desk;
 pub mod https_issuance;
 mod https_label;
 pub mod https_status;

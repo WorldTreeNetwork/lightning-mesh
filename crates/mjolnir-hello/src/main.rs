@@ -35,9 +35,21 @@ use routes::{DirectoryCache, RadioCache, new_challenge_store, route};
 fn main() -> std::process::ExitCode {
     tracing_subscriber::fmt::init();
     let config = Config::parse();
+    // The front desk's HTTPS name comes from the node key, the guild and the
+    // zone; the TLS listener and the issuance loop share this one source.
+    let front_desk = match config.front_desk() {
+        Ok(desk) => Some(desk),
+        Err(err) => {
+            tracing::error!(%err, "invalid --https-zone; HTTPS stays off");
+            None
+        }
+    };
     if config.https_once {
         let path = config.https_config.as_deref().expect("clap requires it");
-        return https_once(path);
+        let Some(desk) = front_desk else {
+            return std::process::ExitCode::from(2);
+        };
+        return https_once(path, desk);
     }
 
     let challenges = new_challenge_store();
@@ -73,14 +85,17 @@ fn main() -> std::process::ExitCode {
     };
     std::thread::scope(|scope| {
         let (serve, config) = (&serve, &config);
-        // TLS comes and goes with the certificate on disk; HTTP stays up.
-        scope.spawn(move || {
-            tls::supervise(config, TLS_RELOAD_POLL, |server, origin| {
-                serve(server, Some(origin))
-            })
-        });
-        if let Some(path) = &config.https_config {
-            scope.spawn(move || https_renew_loop(path));
+        if let Some(desk) = &front_desk {
+            // TLS comes and goes with the name and the certificate on disk;
+            // HTTP stays up.
+            scope.spawn(move || {
+                tls::supervise(config, desk, TLS_RELOAD_POLL, |server, origin| {
+                    serve(server, Some(origin))
+                })
+            });
+            if let Some(path) = &config.https_config {
+                scope.spawn(move || https_renew_loop(path, desk.clone()));
+            }
         }
         serve(&server, None);
     });
@@ -92,17 +107,20 @@ const TLS_RELOAD_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Obtain and renew this origin's certificate for as long as the process
 /// lives. A broken configuration is logged and leaves the front desk running.
-fn https_renew_loop(path: &std::path::Path) {
-    match mjolnir_acme::node::Node::load(path) {
+fn https_renew_loop(path: &std::path::Path, desk: mjolnir_mesh::https_front_desk::FrontDesk) {
+    match mjolnir_acme::node::Node::load(path, desk) {
         Ok(mut node) => node.run_forever(),
         Err(err) => tracing::error!(%err, "HTTPS renewal disabled"),
     }
 }
 
 /// `--https-once`: one pass, then exit. For first setup and for operators.
-fn https_once(path: &std::path::Path) -> std::process::ExitCode {
+fn https_once(
+    path: &std::path::Path,
+    desk: mjolnir_mesh::https_front_desk::FrontDesk,
+) -> std::process::ExitCode {
     use mjolnir_acme::node::{Node, Outcome, unix_now};
-    let mut node = match Node::load(path) {
+    let mut node = match Node::load(path, desk) {
         Ok(node) => node,
         Err(err) => {
             eprintln!("{err}");

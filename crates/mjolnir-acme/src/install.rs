@@ -144,6 +144,21 @@ pub fn install(
     Ok(leaf)
 }
 
+/// The certificate in `chain_pem`, if its leaf is for `key_pem` and names
+/// `fqdn`. Reads nothing and changes nothing: for a listener deciding whether
+/// a pair it just read is whole. A pair caught between the two renames of
+/// [`install`] (new key, old chain) does not match.
+pub fn matching(chain_pem: &[u8], key_pem: &[u8], fqdn: &str) -> Option<CertInfo> {
+    pair(chain_pem, key_pem).filter(|leaf| leaf.covers(fqdn))
+}
+
+/// The leaf of `chain_pem`, if it is for `key_pem`, whatever name it carries.
+pub fn pair(chain_pem: &[u8], key_pem: &[u8]) -> Option<CertInfo> {
+    let key = HostKey::from_pem(key_pem).ok()?;
+    let leaf = parse_certificate(&pem_certificates(chain_pem).ok()?[0]).ok()?;
+    (leaf.spki_der == key.spki_der()).then_some(leaf)
+}
+
 /// The installed certificate, if the key and chain on disk are a matching
 /// pair for `fqdn`. An install interrupted between its two renames is
 /// completed here. Anything else that does not line up reads as "none", which

@@ -28,14 +28,11 @@ change, section "Live issuance".
 
 `mjolnir-hello --https-config <file>` runs the renewal loop inside the front
 desk; add `--https-once` for a single pass. The file is JSON. It names files
-that hold secrets and holds none itself.
+that hold secrets and holds none itself, and it does not hold the name.
 
 ```json
 {
-  "fqdn": "<the HTTPS name, exactly as served>",
-  "zone": "<DNS zone the challenge is published under>",
   "directory_url": "<issuer ACME directory URL; no default>",
-  "owner_key_file": "<hex Ed25519 seed of the key that owns the name>",
   "dns": { "provider": "cloudflare", "zone_id": "<id>", "token_file": "<path>" }
 }
 ```
@@ -47,11 +44,21 @@ Optional keys, with defaults: `account_key_file`
 (`/var/run/mjolnir/https-names.json`), `contacts`,
 `external_account_binding` (`key_id`, `hmac_key_file`), `extra_roots_file`.
 
-`fqdn` is `<key-label>.<mesh-label>.<zone>`. The key label must be a label of
-the key in `owner_key_file` (for a router's front desk, its node label:
-`mjolnir_mesh::https_label(HttpsLabelKind::Node, ..)`), or signing the
-authorization fails. The mesh label is `mjolnir_mesh::house_mesh_label` of the
-house guild id. Nothing composes the name for you yet.
+The name is derived on every pass by
+`mjolnir_mesh::https_front_desk::FrontDesk`, the same value the TLS listener
+uses: `<node key label>.<mesh label>.<zone>` from the node identity seed
+(`mjolnir-hello --node-secret`, default `/etc/mjolnir/secret`, meshd's
+`secret_file`), the guild (`--house-guild-file`, default
+`/etc/mjolnir/house-guild-id`) and the zone (`--https-zone`, UCI
+`mjolnir.https.zone`, default `mesh.worldtree.network`). The seed that derives
+the name is the key that signs its issuance authorization. A node with no
+guild has no name: the pass returns `NoName` and contacts nobody. A guild that
+appears or changes is picked up on the next pass; the old name's status record
+is removed and a certificate for the new name is requested.
+
+`fqdn` is accepted only as a check: if present it must equal the derived name,
+or the pass returns `NameRefused` and issues nothing. `zone` and
+`owner_key_file` are no longer keys of this file and are refused.
 
 The Cloudflare token needs only "Zone / DNS / Edit" on the one zone.
 
