@@ -13,6 +13,7 @@
 //! - [`jws`]: the ACME account key and external account binding.
 //! - [`cert`]: the host-local TLS key, its CSR, and certificate fields.
 //! - [`install`]: atomic replacement of the listener's key and chain.
+//! - [`cloudflare`]: the DNS-01 TXT writer for zones hosted on Cloudflare.
 //! - [`challtestsrv`]: the TXT writer for a local Pebble test run.
 //!
 //! Names are always an input here. Nothing in this crate constructs or
@@ -22,6 +23,7 @@
 
 pub mod cert;
 pub mod challtestsrv;
+pub mod cloudflare;
 mod der;
 pub mod directory;
 pub mod install;

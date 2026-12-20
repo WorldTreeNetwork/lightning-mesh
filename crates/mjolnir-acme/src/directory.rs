@@ -213,7 +213,7 @@ impl HttpsDirectory {
     /// Fetch the directory and create or look up the account for `key`.
     /// Creating an account agrees to the issuer's terms of service.
     pub fn connect(config: DirectoryConfig, key: AccountKey) -> Result<Self, DirectoryError> {
-        let agent = agent(&config)?;
+        let agent = https_agent(config.extra_roots_pem.as_deref(), config.timeout)?;
         check_url(&config.directory_url, config.allow_loopback_http)?;
         let reply = read(agent.get(&config.directory_url).call())?;
         let directory: DirectoryBody = parse(&reply.body, "directory")?;
@@ -504,10 +504,15 @@ impl DirectoryTransport for HttpsDirectory {
     }
 }
 
-fn agent(config: &DirectoryConfig) -> Result<ureq::Agent, DirectoryError> {
+/// The one HTTPS client configuration this crate uses: rustls with the ring
+/// provider named explicitly, the public web roots, plus any extra anchors.
+pub(crate) fn https_agent(
+    extra_roots_pem: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<ureq::Agent, DirectoryError> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(pem) = &config.extra_roots_pem {
+    if let Some(pem) = extra_roots_pem {
         let mut added = 0;
         for certificate in CertificateDer::pem_slice_iter(pem) {
             let certificate =
@@ -529,7 +534,7 @@ fn agent(config: &DirectoryConfig) -> Result<ureq::Agent, DirectoryError> {
         .with_no_client_auth();
     Ok(ureq::AgentBuilder::new()
         .tls_config(Arc::new(tls))
-        .timeout(config.timeout)
+        .timeout(timeout)
         .redirects(0)
         .user_agent(concat!("mjolnir-acme/", env!("CARGO_PKG_VERSION")))
         .build())
