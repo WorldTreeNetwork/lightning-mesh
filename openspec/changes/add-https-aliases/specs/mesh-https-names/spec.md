@@ -52,8 +52,8 @@ SHALL be configurable per mesh.
 #### Scenario: No guild, no names
 
 - GIVEN a node whose `/etc/mjolnir/house-guild-id` is missing or malformed
-- WHEN dnsmasq configuration is reconciled
-- THEN no HTTPS suffix is forwarded or rebind-exempt
+- WHEN dnsmasq configuration is reconciled, the front desk looks for its name, or the issuance loop runs
+- THEN no HTTPS suffix is forwarded or rebind-exempt, the front desk serves no TLS, and no issuer or DNS adapter is contacted
 
 #### Scenario: Role prefix is not a name
 
@@ -118,9 +118,15 @@ label SHALL fail closed.
 
 #### Scenario: Node moved to another house
 
-- GIVEN a node whose dnsmasq forwards `M1.mesh.worldtree.network` and whose guild file now names a house with label M2
-- WHEN dnsmasq configuration is next reconciled
-- THEN `M2.mesh.worldtree.network` is forwarded and rebind-exempt and `M1.mesh.worldtree.network` is neither
+- GIVEN a running node whose dnsmasq forwards `M1.mesh.worldtree.network`
+- WHEN its guild file is rewritten to name a house with label M2, and meshd is not restarted
+- THEN within a bounded delay `M2.mesh.worldtree.network` is forwarded and rebind-exempt and `M1.mesh.worldtree.network` is neither
+
+#### Scenario: Guild assigned while running
+
+- GIVEN a running node with no guild file, so no HTTPS suffix
+- WHEN a guild file is written, and meshd is not restarted
+- THEN within a bounded delay that house's suffix is forwarded and rebind-exempt
 
 ### Requirement: Owner-authorized certificate issuance
 
@@ -237,6 +243,15 @@ never leaves the router and survives sysupgrade. The router SHALL continue to
 serve walk-up `http://hello.mesh` unchanged. A router SHALL NOT serve another
 router's HTTPS origin.
 
+The router SHALL compose that name itself from its node identity key, the
+guild it is assigned to and the configured zone, and its TLS listener and its
+certificate issuance SHALL use that one composed name. The name SHALL NOT be
+read from hand configuration. A name that is configured anyway SHALL be used
+only as a check: if it differs from the composed name, the router SHALL NOT
+serve it over TLS and SHALL NOT request a certificate for it. When the guild
+changes, the router SHALL stop serving the old name and SHALL request a
+certificate for the new one.
+
 #### Scenario: Walk-up still works
 
 - GIVEN a router with a valid HTTPS front desk
@@ -248,3 +263,15 @@ router's HTTPS origin.
 - GIVEN routers R1 and R2
 - WHEN a TLS connection for R1's hostname reaches R2
 - THEN R2 does not present a certificate for R1's hostname
+
+#### Scenario: Name composed on the router
+
+- GIVEN a router with node key K, guild G and the default zone, and no name written in any configuration
+- WHEN the front desk starts and issuance runs
+- THEN the certificate requested and the TLS origin served are both `<node label of K>.<mesh label of G>.mesh.worldtree.network`, and the issuance authorization is signed by K
+
+#### Scenario: Hand-written name refused
+
+- GIVEN a router whose configuration still names `<L'>.<M>.<zone>`, where L' is not K's node label, or `<L>.<M'>.<zone>`, where M' is not its house
+- WHEN the front desk starts and issuance runs
+- THEN no TLS is served for that name and no certificate is requested

@@ -44,9 +44,11 @@ node can obtain a certificate yet. Owed before this change can fold:
 - [x] Renewal default is aggressive (Duke 2026-12-20): renew whenever a gateway is online and the certificate is older than a short floor, not only inside the ARI window, to keep offline runway near the maximum; stay inside issuer limits
   - Floor 7 days; at most 3 certificates per name per rolling 7 days; backoff 15 min to 12 h; `Retry-After` honored (`crates/mjolnir-acme/src/renew.rs`; spec delta in "Honest renewal and expiry")
 - [x] Name shape per owner steer 2026-12-20: no `a-`/`n-` prefix, per-role domain-separated key label, mesh label = 40-bit house prefix in base32; old form removed; shared fixtures regenerated (`design.md` "Owner steer 2026-12-20")
-- [ ] `mesh_label` provisioning
-  - Built: the source is decided (the house prefix) and meshd derives the label from `/etc/mjolnir/house-guild-id` for the dnsmasq forward and rebind exemption; `mjolnir.https.mesh_label` is no longer read
-  - Owed: the router's own name (`mjolnir.hello.tls_name`, `fqdn` in the issuance config) is still written by hand, so no node gets its HTTPS name end to end from its guild; the suffix follows a guild change only at the next meshd start
+- [x] `mesh_label` provisioning
+  - The source is the house prefix; meshd derives the label from `/etc/mjolnir/house-guild-id`; `mjolnir.https.mesh_label` is not read
+  - The router composes its own front desk name from node key, guild and zone (`mjolnir_mesh::https_front_desk`); hello's TLS listener and issuance loop share it; `mjolnir.hello.tls_name` and `fqdn` are gone as sources (check-only if present)
+  - The suffix follows a guild assigned, changed or removed while meshd runs (`house_suffix_loop`, `HouseSuffixWatch`), removing the left house's entries
+  - Proof: Pebble harness, plain and EAB: no guild means no attempt, then a guild is written and the node issues, installs, renews and serves the name it derived, with no name written anywhere. Operator setting left: the zone, only for a bring-your-own zone. Not yet run on a real router (that is the box above)
 - [ ] Independent advise on the 2026-12-20 name-shape steer (it amends pin 1 after the r3 accept)
 - [ ] Let's Encrypt rate-limit increase request filed (human)
 

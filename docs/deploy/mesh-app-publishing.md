@@ -33,11 +33,19 @@ router front desks.
   router's name.
 - `<mesh-label>` is 8 lowercase base32 characters: the 40 bits that follow
   `fd` in the house ULA `/48`. A router derives it from
-  `/etc/mjolnir/house-guild-id` when `mjolnir-meshd` starts; nothing sets it
-  by hand, and a router with no guild has no HTTPS names. A router moved to
-  another guild gets a new mesh label, so new names and new browser origins.
+  `/etc/mjolnir/house-guild-id`; nothing sets it by hand, and a router with
+  no guild has no HTTPS names. `mjolnir-meshd` follows the file while it
+  runs (looked at every 20 s, acted on once a change has held for two
+  looks): it forwards and rebind-exempts the new house's suffix and removes
+  the one the router left, without a restart. A router moved to another
+  guild gets a new mesh label, so new names and new browser origins.
+- A router's own front desk name is composed on the router by
+  `mjolnir-hello` from its node identity seed, its guild and the zone, and
+  the same value drives its TLS listener and its certificate issuance. No
+  one types it; `mjolnir.hello.tls_name` is gone.
 
-A house may use its own zone (`uci set mjolnir.https.zone=...`). The TLS private key stays on the host;
+A house may use its own zone (`uci set mjolnir.https.zone=...`); that is the
+only HTTPS naming setting, and meshd and mjolnir-hello both read it. The TLS private key stays on the host;
 there is no shared or wildcard key. `.mesh` names remain the friendly
 discovery names, and a browser warning on a `.mesh` HTTPS address is still
 expected.

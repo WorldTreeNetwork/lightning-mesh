@@ -65,6 +65,8 @@ steer (see "Owner steer 2026-12-20" below); the accepted shape had `a-` and
     `/etc/mjolnir/house-guild-id`, the same file that gives it its house
     `/128`. Nothing sets it by hand, and there is no override: a
     bring-your-own zone changes `<zone>`, and the house still has a guild.
+  - A router's whole front desk name is composed on the router (see "Front
+    desk name on the node"); the zone is the only setting.
   - A node with no guild file, or a malformed one, has no mesh label, so no
     HTTPS names.
   - 40 bits can collide between two houses, as the `/48` can. Two houses with
@@ -318,17 +320,75 @@ Consequences a reviewer should check:
   key label does not change. This is stated, not solved: whether a move
   should keep the old name alive for a while, or tell visitors where the desk
   went, is open.
-- **Takes effect at daemon start.** meshd reconciles dnsmasq once at startup,
-  so a guild file written or changed while meshd runs changes the forwarded
-  suffix on the next restart. On that pass it also removes the forward and
-  rebind exemption for any other house under the zone, so a node does not
-  keep answering for a house it left.
-- **A router's own name is still configuration.** `mjolnir.hello.tls_name`
-  and `fqdn` in the issuance config are written by whoever provisions the
-  node; nothing composes `<node-label>.<mesh-label>.<zone>` on the node yet.
-  A wrong name cannot be issued (the authorization signer checks the label
-  against the owner key), but the mesh label in it is not checked against the
-  guild.
+- **Follows the guild at runtime** (built 2026-12-20, see "Front desk name
+  on the node"). A guild file written or changed while meshd runs moves the
+  forwarded suffix within about 40 seconds, and the forward and rebind
+  exemption of the house the node left are removed.
+- **A router's own name is composed on the router** (built 2026-12-20, same
+  section). It is no longer configuration, so the mesh label in it always
+  matches the guild.
+
+## Front desk name on the node (2026-12-20)
+
+Closes the last hand-written step. Before this, `mjolnir.hello.tls_name` and
+`fqdn` in the issuance config were typed by whoever provisioned a router, and
+meshd reconciled the house suffix only at startup.
+
+- **One function, one source.** `mjolnir_mesh::https_front_desk` holds
+  `front_desk_name(node key, guild id, zone)` and `FrontDesk`, which reads
+  the node identity seed (`/etc/mjolnir/secret`, meshd's `secret_file`), the
+  guild file and the zone on every look. `mjolnir-hello` builds one
+  `FrontDesk` from `--node-secret`, `--house-guild-file` and `--https-zone`
+  and hands the same value to its TLS listener and to the issuance loop, so
+  the two cannot disagree. The init script fills these from UCI
+  (`mjolnir.meshd.secret_file`, `mjolnir.https.zone`); the zone is the one
+  setting meshd and hello share.
+- **How hello learns the node key and guild.** From the same two files meshd
+  reads, not from a meshd runtime file: they are durable node facts on
+  `/etc`, not daemon state, and hello already needs the seed, because the key
+  that derives the name signs its issuance authorization. Reading them
+  directly keeps hello iroh-free (default `mjolnir-mesh` features: the seed
+  is decoded and the public key derived with `ed25519-dalek`) and keeps the
+  front desk working while meshd restarts. The cost is that hello reads the
+  node seed even when only serving TLS; it runs as root beside meshd, which
+  holds the same file.
+- **No guild, no name.** The guild is read first, so a node in no house never
+  touches its seed. The TLS listener stays off and the issuance pass returns
+  `NoName` without contacting an issuer or a DNS provider; it looks again
+  every minute.
+- **A guild appears or changes.** The next look has the new name. The TLS
+  listener restarts on a name change and serves only a key and chain that
+  are a pair and cover the current name, so after a move it stops serving the
+  old name until the certificate for the new one is installed. The issuance
+  loop requests that certificate (an installed certificate for another name
+  does not count) and removes the old name's status record, including one
+  written before a restart (any record under this node's key label).
+- **No override.** Nothing needs one: the zone covers bring-your-own, and
+  tests build a `FrontDesk` over temporary files. `--tls-name` (hidden) and
+  `fqdn` survive only as checks, so a config written before this change fails
+  loudly rather than serving or issuing a stale name: a value that is not the
+  composed name keeps TLS off (`check_front_desk_name` says which part is
+  wrong) and the pass returns `NameRefused` without issuing. `zone` and
+  `owner_key_file` are no longer issuance config keys and are refused.
+- **Suffix follows the guild.** meshd's `house_suffix_loop` reads the guild
+  file every 20 seconds (`ANTI_ENTROPY_INTERVAL`) and asks `HouseSuffixWatch`
+  whether to act: a new mesh label must be seen on two looks in a row, then
+  the same idempotent `reconcile_dnsmasq_uci` startup runs adds the new
+  forward and rebind exemption and deletes the old house's. A failed
+  reconcile is retried on the next look. dnsmasq is restarted only when the
+  house actually changed, as at startup.
+- **Half-installed pairs.** `install` renames the key before the chain. The
+  listener used to be able to restart on the new key with the old chain and
+  restart again a moment later; it now waits out a pair that does not match,
+  so one renewal is one restart (bead `mjolnir-mesh-7fj8`).
+
+Proven: unit tests in `https_front_desk`, `https_alias`
+(`HouseSuffixWatch`, left-house plan), `mjolnir-acme` `node` (no guild, guild
+later, moved, restarted, refused names) and `mjolnir-hello` `tls` (listener
+follows the guild); the daemon tests in the aarch64-musl cross container; and
+the Pebble harness, where a node with no guild makes no attempt, is assigned a
+guild, and is issued, installs, renews and serves the name it derived, with no
+name written anywhere. Not proven on a real router.
 
 ## Live issuance: what is built and what is not (2026-12-20)
 
