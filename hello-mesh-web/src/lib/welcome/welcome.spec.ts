@@ -80,7 +80,7 @@ describe('portal key limit', () => {
 
 describe('hub QR', () => {
 	it('encodes the stable hub URL as a fixed 25x25 symbol with finder patterns', async () => {
-		const { qrMatrix, qrSvgPath } = await import('./qr');
+		const { qrMatrix, qrSvgPath } = await import('../qr');
 		const { HUB_URL } = await import('./welcome');
 		const m = qrMatrix(HUB_URL);
 		expect(m.length).toBe(25);

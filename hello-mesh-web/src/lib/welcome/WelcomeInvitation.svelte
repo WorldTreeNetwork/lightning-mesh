@@ -9,7 +9,7 @@
 	import { identityStore } from '$lib/identity/store.svelte';
 	import ConsentSheet from '$lib/components/ConsentSheet.svelte';
 	import IdentityManager from '$lib/components/IdentityManager.svelte';
-	import { qrSvgPath } from './qr';
+	import { qrSvgPath } from '$lib/qr';
 	import { Button } from '$lib/components/ui/button/index.js';
 	import {
 		initialInvitation,
