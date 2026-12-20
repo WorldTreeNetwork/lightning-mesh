@@ -65,9 +65,10 @@ HTTPS address is still expected.
 - Only do this for `.mesh` addresses you reached from hello.mesh.
 
 Trusted HTTPS names are key-qualified:
-`a-<label>.<mesh-label>.mesh.worldtree.network` for apps and
-`n-<label>.<mesh-label>.mesh.worldtree.network` for a router front desk;
-a house may use its own zone. The `.mesh` warning guidance above applies
+`<label>.<mesh-label>.mesh.worldtree.network`. `<label>` is 16 characters
+made from the app owner's key, or from the router's own key for a router
+front desk. `<mesh-label>` is 8 characters made from the house, so every
+name in one house ends the same way. A house may use its own zone. The `.mesh` warning guidance above applies
 to `.mesh` addresses. Fleet trusted HTTPS deployment is not established;
 walk-up stays `http://hello.mesh`. Camera, microphone, and "install this
 app" often stay blocked on that address. That is a browser rule, not a

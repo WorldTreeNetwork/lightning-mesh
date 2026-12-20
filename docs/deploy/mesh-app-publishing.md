@@ -22,9 +22,22 @@ User-facing, step-by-step version of this page:
 ## HTTPS names
 
 Walk-up stays `http://hello.mesh`. Trusted names are key-qualified:
-`a-<label>.<mesh-label>.mesh.worldtree.network` for apps and
-`n-<label>.<mesh-label>.mesh.worldtree.network` for a router front desk.
-A house may use its own zone. The TLS private key stays on the host;
+`<label>.<mesh-label>.mesh.worldtree.network`, the same shape for apps and
+router front desks.
+
+- `<label>` is 16 lowercase base32 characters: the first 80 bits of BLAKE3
+  key derivation over the 32-byte Ed25519 public key, with context
+  `mjolnir/https/label/v1/app` for an app owner key and
+  `mjolnir/https/label/v1/node` for a router's node key. One key therefore
+  has two different names, one per role, and an app can never land on a
+  router's name.
+- `<mesh-label>` is 8 lowercase base32 characters: the 40 bits that follow
+  `fd` in the house ULA `/48`. A router derives it from
+  `/etc/mjolnir/house-guild-id` when `mjolnir-meshd` starts; nothing sets it
+  by hand, and a router with no guild has no HTTPS names. A router moved to
+  another guild gets a new mesh label, so new names and new browser origins.
+
+A house may use its own zone (`uci set mjolnir.https.zone=...`). The TLS private key stays on the host;
 there is no shared or wildcard key. `.mesh` names remain the friendly
 discovery names, and a browser warning on a `.mesh` HTTPS address is still
 expected.

@@ -12,7 +12,7 @@ this change owes once activated.
 - [x] Issuance authorization format (`mjolnir-https-issuance:v1`), signer side and verifier side, with replay, expiry and wrong-key vectors
 - [x] DNS adapter (replaceable; runs for `mesh.worldtree.network` and for bring-your-own zones)
 - [x] ACME client on app hosts and routers (DNS-01, `classic` profile, ARI, gateway courier)
-- [x] mjolnir-hello TLS on router `n-` origin; cert and key in `/etc/mjolnir/` kept across sysupgrade
+- [x] mjolnir-hello TLS on the router's own key-label origin; cert and key in `/etc/mjolnir/` kept across sysupgrade
 - [ ] RAM, flash and handshake measured on aarch64 fleet hardware
 - [x] hello.mesh Services renders `https_names` (ok, due, failing, expired; no valid link when expired)
 - [x] meshd fills `https_names` from installed certificate records (`var/run/mjolnir/https-names.json`)
@@ -30,7 +30,7 @@ this change owes once activated.
 The checked boxes above for the DNS adapter and the ACME client cover the
 library seams and scripted tests only (`DirectoryTransport` and
 `ChallengeTxtWriter` have no network implementation; nothing calls
-`AcmeClient` outside tests; `mjolnir.https.mesh_label` is set by nothing). No
+`AcmeClient` outside tests; `mjolnir.https.mesh_label` was set by nothing). No
 node can obtain a certificate yet. Owed before this change can fold:
 
 - [x] Network `DirectoryTransport`: RFC 8555 over HTTPS (JWS, nonces, account, Retry-After), directory URL configurable so a second issuer works, external account binding supported; exercised against a local Pebble
@@ -43,6 +43,10 @@ node can obtain a certificate yet. Owed before this change can fold:
   - Owed: a run on a real node; the host-to-courier hop for a host that is not its own gateway
 - [x] Renewal default is aggressive (Duke 2026-12-20): renew whenever a gateway is online and the certificate is older than a short floor, not only inside the ARI window, to keep offline runway near the maximum; stay inside issuer limits
   - Floor 7 days; at most 3 certificates per name per rolling 7 days; backoff 15 min to 12 h; `Retry-After` honored (`crates/mjolnir-acme/src/renew.rs`; spec delta in "Honest renewal and expiry")
-- [ ] `mesh_label` provisioning (source and stability decided in the naming workshop; see `mjolnir-mesh-b6j.1` notes)
+- [x] Name shape per owner steer 2026-12-20: no `a-`/`n-` prefix, per-role domain-separated key label, mesh label = 40-bit house prefix in base32; old form removed; shared fixtures regenerated (`design.md` "Owner steer 2026-12-20")
+- [ ] `mesh_label` provisioning
+  - Built: the source is decided (the house prefix) and meshd derives the label from `/etc/mjolnir/house-guild-id` for the dnsmasq forward and rebind exemption; `mjolnir.https.mesh_label` is no longer read
+  - Owed: the router's own name (`mjolnir.hello.tls_name`, `fqdn` in the issuance config) is still written by hand, so no node gets its HTTPS name end to end from its guild; the suffix follows a guild change only at the next meshd start
+- [ ] Independent advise on the 2026-12-20 name-shape steer (it amends pin 1 after the r3 accept)
 - [ ] Let's Encrypt rate-limit increase request filed (human)
 

@@ -54,7 +54,7 @@ leave the project's domain is acceptable. Losing keys or data isn't.
 | Tier | Origin | Gives | Custody |
 |---|---|---|---|
 | **Walk-up** (unchanged) | `http://hello.mesh`, anycast on every router | Discovery, directory, soft IdentiKey, `/assert` sign-in | Soft. Stated honestly on the page |
-| **Secure** (new) | Key-qualified HTTPS origins under a delegated domain, for example `https://a-<app-key-hash>.<mesh-label>.<domain>` for apps and `https://n-<node-key-hash>.<mesh-label>.<domain>` for a router's own HTTPS front desk | Secure context for apps and front desks | Better soft custody. Still not hard |
+| **Secure** (new) | Key-qualified HTTPS origins under a delegated domain, `https://<key-label>.<mesh-label>.<domain>`, where the key label comes from the app owner's key for an app and from the router's node key for its own HTTPS front desk | Secure context for apps and front desks | Better soft custody. Still not hard |
 | **Hard custody** (new) | An installed signer: Lightning Admin desktop first, then a browser extension, then mobile | Keys the serving host can't read, and approval UI the host can't fake | Hard |
 
 - Friendly `.mesh` names stay **discovery aliases**. The key-qualified HTTPS
@@ -211,9 +211,15 @@ Gossip ingest skips verification (`crates/mjolnir-mesh/src/bin/mjolnir-meshd.rs`
 ## Decisions (steer 2026-09-15, Duke)
 
 1. **Delegated zone: `mesh.worldtree.network`** is the default, with
-   bring-your-own-domain supported. Apps are
-   `https://a-<app-key-hash>.<mesh-label>.mesh.worldtree.network` and router
-   front desks are `https://n-<node-key-hash>.<mesh-label>.mesh.worldtree.network`.
+   bring-your-own-domain supported. Apps and router front desks are both
+   `https://<key-label>.<mesh-label>.mesh.worldtree.network`.
+   Amended 2026-12-20 (Duke): the original `a-` and `n-` prefixes are gone.
+   The key label is 16 base32 characters from the app owner's key or the
+   router's node key, hashed with a different context for each so one key
+   never gives the same name in both roles. The mesh label is the house
+   prefix: 8 base32 characters for the same 40 bits that follow `fd` in the
+   house ULA `/48`, so it follows the guild a node is assigned to. Exact
+   definitions: `openspec/changes/add-https-aliases/design.md` § Names.
 2. **HTTPS scope: apps and per-router front desks** in the HTTPS phase. This was
    chosen over apps-first, so every router needs TLS termination and renewal.
    Walk-up `http://hello.mesh` stays.

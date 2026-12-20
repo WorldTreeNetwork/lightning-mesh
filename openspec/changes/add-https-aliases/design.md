@@ -19,26 +19,79 @@ From the Astra-6 consult (accepted in the proposal):
 ## Names
 
 ```
-a-<app-key-label>.<mesh-label>.<zone>     app host (storage node, Pi, laptop)
-n-<node-key-label>.<mesh-label>.<zone>    router front desk (mjolnir-hello)
+<key-label>.<mesh-label>.<zone>
+
+<key-label>   16 characters, from the app owner key (app host: storage node,
+              Pi, laptop) or from the router's node identity key (router
+              front desk, mjolnir-hello)
+<mesh-label>   8 characters, the house prefix
 ```
 
-- **`<app-key-label>`** is RFC 4648 base32 (lowercase, no padding, alphabet
-  `a-z2-7`) of the first **80 bits** of blake3 over the owner's Ed25519 public
-  key: 16 characters. The same function with the node identity key gives
-  `<node-key-label>`. 80 bits is collision-resistant for household-scale keys
-  and short enough for a DNS label; a longer label does not buy a recycled
-  origin (owner change already mints a new one).
+Apps and router front desks have the same shape. Amended 2026-12-20 by owner
+steer (see "Owner steer 2026-12-20" below); the accepted shape had `a-` and
+`n-` prefixes and an undecided mesh label.
+
+- **`<key-label>`** is RFC 4648 base32 (lowercase, no padding, alphabet
+  `a-z2-7`) of the first **80 bits** of BLAKE3 in key-derivation mode
+  (`derive_key`) over the raw 32-byte Ed25519 public key: 16 characters. The
+  context string is the role of the key:
+  - `mjolnir/https/label/v1/node` for a router's node identity key
+  - `mjolnir/https/label/v1/app` for an app owner key
+
+  The role is in the hash input, so one 32-byte key used in both roles has
+  two unrelated labels, and a node key and an app key meet on one name only by
+  an 80-bit collision, which fails closed like any other. `v1` is the label
+  scheme's version; a later scheme takes a new context and never reinterprets
+  an old label. Key derivation mode also separates these labels from every
+  plain `blake3(key)` in the system (the app ULA interface id is the first 64
+  bits of exactly that hash, so the old undomained label published those bits
+  in CT logs). 80 bits is collision-resistant for household-scale keys and
+  short enough for a DNS label; a longer label does not buy a recycled origin
+  (owner change already mints a new one).
+- **A name does not say which role its key plays.** A verifier holds the full
+  owner key from the signed record and accepts the name when its first label
+  equals that key's node label or its app label. Nothing else about the name
+  is trusted.
 - **Labels are key-bound.** An owner change means a new label, so browser
   storage, approvals and cookies never carry over.
-- **`<mesh-label>`** derives from the house identity in
-  `add-household-trust-contract` (house genesis record), using the same label
-  function. A mesh without a claimed house has no mesh label, so no HTTPS
-  names.
+- **`<mesh-label>`** is the house prefix: the same lowercase base32 of the
+  **40 bits** that follow the `fd` byte in the house ULA `/48`
+  (`house_ula_prefix`), that is, the first five bytes of
+  `blake3("mjolnir/house/ula/v1" || guild_id)` with the raw 32-byte guild id.
+  40 bits is exactly 8 characters. The `fd` byte is constant and is left out.
+  The label and the `/48` are two spellings of one value: a house whose
+  prefix is `fd81:2b22:8aca::/48` has mesh label `qevsfcwk`.
+  - A node derives it from the guild it is assigned to,
+    `/etc/mjolnir/house-guild-id`, the same file that gives it its house
+    `/128`. Nothing sets it by hand, and there is no override: a
+    bring-your-own zone changes `<zone>`, and the house still has a guild.
+  - A node with no guild file, or a malformed one, has no mesh label, so no
+    HTTPS names.
+  - 40 bits can collide between two houses, as the `/48` can. Two houses with
+    one mesh label would each forward the same suffix to their own responder;
+    names inside it still differ by key label, and no record or certificate
+    can be obtained without the owner key. Not detected, not reallocated,
+    same as the prefix.
 - **Rejected alternatives:**
   - human-readable subdomains: they leak to CT logs and invite squatting
   - one label per mesh with wildcard certificates: it would copy the wildcard
     private key to every host
+  - a role prefix in the name (`a-`, `n-`): the role is a fact about the key,
+    so it belongs in the hash input, where it cannot be edited independently
+    of the key
+- **Not designed here, and not closed off:** global service names directly
+  under the zone, replicas, and squatting. No verifier requires the second
+  label to be a mesh label, and no parent-zone forward exists.
+
+Worked examples (shared fixtures,
+`hello-mesh-web/src/lib/https/fixtures/`):
+
+| Input | Value |
+|---|---|
+| key `d75a9801…f707511a` (RFC 8032 test 1) as a node key | `c5vttf3657cgyshy` |
+| the same key as an app key | `74m6o7vk72fhhy42` |
+| guild id `11` × 32, house `/48` `fd81:2b22:8aca::/48`, bits `812b228aca` | `qevsfcwk` |
+| that router's front desk in the project zone | `c5vttf3657cgyshy.qevsfcwk.mesh.worldtree.network` |
 
 ## Resolution (offline)
 
@@ -78,18 +131,22 @@ sig=<128 lowercase hex>
 ```
 
 Consumers verify `sig` over `mjolnir-https-alias:v1\n`+payload against
-`owner_pubkey`, and check the hostname label derives from that full key.
+`owner_pubkey`, and check the hostname label derives from that full key (as
+its node label or its app label).
 Highest `seq` for one `(owner_pubkey, fqdn)` wins. Equal `seq` with different
 payloads: fail closed (serve neither). A record with `valid_until` in the past
 is a tombstone (stops answering that owner+fqdn) but the **owner_pubkey stays
 in the per-label collision set forever** (survives expiry, tombstone,
-compaction, and process restart). If a new key's 16-character label matches
-any retained owner_pubkey, fail closed: answer neither, issue neither.
+compaction, and process restart). A retained key reserves **both** of its
+labels, node and app, whichever name it was first seen under, so the history
+is a plain set of keys and reads the same after a restart. If a name's
+16-character label is also a label of any other retained owner_pubkey, fail
+closed: answer neither, issue neither.
 
 ## Issuance authorization
 
 The host builds a CSR with a **host-local TLS key** (not the owner key). The
-owner key (the app owner, or the node identity key for `n-` names) signs
+owner key (the app owner, or the node identity key for a router front desk) signs
 canonical bytes:
 
 Domain line `mjolnir-https-issuance:v1\n` plus **the same compact JSON rule**
@@ -115,8 +172,8 @@ owner_pubkey history as AliasTable.
 - **The DNS adapter** verifies all of the following before writing
   `_acme-challenge.<fqdn>` TXT:
   - the signature against the **full** owner public key
-  - that the 16-char label derives from that key and no other retained key
-    collides on it (fail closed)
+  - that the 16-char label is that key's node label or app label, and no
+    other retained key has it as either of its labels (fail closed)
   - `expires_at` in the future and ≤ 1 h from issue
   - nonce unseen
   - `fqdn` normalized and matches the label function
@@ -178,7 +235,10 @@ signer is the portable identity.
 | DNS rebinding through the whitelisted suffix | The exception covers only `<mesh-label>.<zone>`; hello validates Host and SNI; `__Host-` cookies |
 | Adapter compromised | It can deny or misissue DNS challenges, but can't obtain private keys. CT monitoring on the zone flags unexpected certs. Bring-your-own domain removes the dependency |
 | Long offline expiry | Visible offline validity; renewal through any gateway; plain `.mesh` still works |
-| CT name leakage | Labels are opaque key hashes. The mesh label is still correlatable (accepted) |
+| CT name leakage | Labels are opaque key hashes, domain-separated from every other hash of the key. The mesh label is still correlatable, and it is the house ULA prefix in another spelling, so a CT log entry reveals a house's `/48` (accepted: a ULA prefix is not routable off the mesh) |
+| A node key and an app key yield one name | The role is in the hash input, so this needs an 80-bit collision; the collision set covers both roles and fails closed |
+| An app owner claims a router's front desk name (or the reverse) | The name must be a label of the signing key; a key cannot produce another key's label in either role |
+| Node reassigned to another guild | Its mesh label, names and origins all change; see "Owner steer 2026-12-20" |
 
 ## Pins (activation 2026-09-15, decide-for-me)
 
@@ -188,6 +248,11 @@ HTTPS scope; these are the remaining implementation pins.
 1. **Label.** 80-bit blake3 prefix, RFC 4648 base32 lowercase no padding
    (`a-z2-7`), 16 characters. Shared function, shared test vectors, used by
    meshd, mjolnir-hello and hello-mesh-web.
+   **Amended 2026-12-20 (owner steer):** the hash is BLAKE3 key derivation
+   with a per-role context, names carry no `a-`/`n-` prefix, and the mesh
+   label is the 40-bit house prefix in the same base32 (8 characters). Bits,
+   alphabet and length of the key label are unchanged. See "Names" and "Owner
+   steer 2026-12-20".
 2. **Resolution records vs `ai0.9`.** `ai0.9` is admin-record integrity.
    HTTPS alias **resolution** records (label → mesh address, owner-signed,
    verified by every consumer) stay in **this** change, as the b6j steer
@@ -204,6 +269,66 @@ HTTPS scope; these are the remaining implementation pins.
    adapter (or a down adapter) still has `.mesh` HTTP and local AliasTable
    resolution. Bring-your-own zone means your own adapter. The adapter holds
    no mesh authority and no private keys.
+
+## Owner steer 2026-12-20: name shape (amends pin 1)
+
+Recorded for the next reviewer. The r3 accept (sol-arch-review, 2026-09-15)
+covered `a-<label>` / `n-<label>` names with a plain `blake3(key)` label and a
+mesh label "from the house identity" that nothing derived. Duke changed the
+shape in conversation on 2026-12-20 (bead `mjolnir-mesh-b6j.1`, STEER
+2026-12-20, items 2 and 3). This is an owner decision, not a review finding,
+and it has **not** been through independent advise.
+
+What changed:
+
+1. **No `a-` / `n-` prefix.** Names are `<key-label>.<mesh-label>.<zone>`.
+   The prefix had one real job: keeping a node key and an app key from
+   yielding one name. That job moved into the hash input (per-role BLAKE3
+   key-derivation context), where the role is bound to the key instead of
+   being two editable characters beside it. Names are two characters shorter
+   and one fixed shape.
+2. **The mesh label is the house prefix.** 40 bits, 8 characters, derived
+   from the guild a node is assigned to. One value now names a house in both
+   its addresses and its HTTPS names, and no node needs a hand-set
+   `mjolnir.https.mesh_label` (that UCI key is no longer read).
+
+What did not change: 80 bits, the base32 alphabet, fail-closed collisions, the
+durable collision history, both record formats and their signed bytes, the
+exact-suffix forward and rebind exemption, and every negative test (forged
+record, wrong key, collision, parent zone).
+
+Consequences a reviewer should check:
+
+- **Verifiers accept either role.** The signed records carry no role field
+  (formats unchanged), so a verifier accepts a name whose label is the signing
+  key's node label *or* app label. A key could always claim both of its own
+  names (`a-L` and `n-L` before); it still can, and still no one else's.
+- **The collision set covers both roles.** Each retained key reserves both of
+  its labels. This is slightly stricter than before (two labels per key
+  instead of one) and is what makes a cross-role collision fail closed.
+- **No migration.** Nothing was deployed with the old shape and no
+  certificate was ever issued for one, so the old form is removed outright:
+  prefixed names and undomained labels are rejected, with tests.
+- **Guild reassignment changes a node's names.** A router moved to another
+  guild gets a new mesh label, so its front desk has a new hostname and a new
+  browser origin. Storage, approvals, service workers and installed front
+  desks on the old origin do not carry over; its certificate is for a name it
+  no longer serves; alias records under the old suffix stop resolving on
+  nodes that left that house. The same holds for an app host that moves. The
+  key label does not change. This is stated, not solved: whether a move
+  should keep the old name alive for a while, or tell visitors where the desk
+  went, is open.
+- **Takes effect at daemon start.** meshd reconciles dnsmasq once at startup,
+  so a guild file written or changed while meshd runs changes the forwarded
+  suffix on the next restart. On that pass it also removes the forward and
+  rebind exemption for any other house under the zone, so a node does not
+  keep answering for a house it left.
+- **A router's own name is still configuration.** `mjolnir.hello.tls_name`
+  and `fqdn` in the issuance config are written by whoever provisions the
+  node; nothing composes `<node-label>.<mesh-label>.<zone>` on the node yet.
+  A wrong name cannot be issued (the authorization signer checks the label
+  against the owner key), but the mesh label in it is not checked against the
+  guild.
 
 ## Live issuance: what is built and what is not (2026-12-20)
 
