@@ -37,7 +37,7 @@ node can obtain a certificate yet. Owed before this change can fold:
   - `crates/mjolnir-acme` (`directory.rs`, `jws.rs`). Rerun: `crates/mjolnir-acme/pebble/run.sh` (Pebble v2.8.0, plain and EAB-required passes)
 - [ ] Provider `ChallengeTxtWriter` for the project zone (`worldtree.network` is hosted on Cloudflare) and the adapter service that fronts it; bring-your-own zones stay pluggable
   - Built: `CloudflareTxtWriter` (`crates/mjolnir-acme/src/cloudflare.rs`), tested against a local mock only. Never run against the real Cloudflare API: no token existed
-  - Owed: the adapter service, and the courier-to-adapter protocol it needs (undecided; `design.md` "Live issuance")
+  - Owed: the adapter itself. Its host is decided (Duke 2026-12-20: the existing Mjolnir gateway, which holds the Cloudflare token); the courier-to-adapter contract is not (`design.md` "Live issuance"). The writer here then serves bring-your-own zones
 - [ ] Certificate install and renewal into the mjolnir-hello TLS listener, end to end on one node with no manual step
   - Built: `mjolnir-hello --https-config` for a machine that is host, gateway and gate at once; atomic install; listener hot-reload; `https-names.json` record. Proven against Pebble on a dev machine, including a strict TLS client against hello's listener
   - Owed: a run on a real node; the host-to-courier hop for a host that is not its own gateway

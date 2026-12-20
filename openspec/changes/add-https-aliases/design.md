@@ -217,11 +217,26 @@ their own gateway.
 
 Not built, because the design does not decide them:
 
-1. **Courier to adapter.** For the project zone the DNS token must stay with
-   World Tree Network, so the gate runs remotely. `AcmeClient::complete` takes
-   an in-process gate; there is no wire protocol for a gateway to submit an
-   envelope and CSR hash to a remote adapter, no endpoint, no abuse limits, and
-   no decision on where the adapter's nonce and owner-key history persist.
+1. **Courier to adapter.** Who the adapter is was decided on 2026-12-20: the
+   existing Mjolnir gateway (`WorldTreeNetwork/mjolnir`,
+   `native/mjolnir_gateway`), which already holds the Cloudflare token for
+   `worldtree.network`. No token goes on routers. What is still open is the
+   contract between a mesh gateway and it. `AcmeClient::complete` takes an
+   in-process gate, and there is no endpoint, wire format, abuse limit, or
+   home for the adapter's nonce and owner-key history. Two shapes fit:
+   - **Adapter as gate only.** The mesh gateway runs the ACME order (the
+     transport in `mjolnir-acme`) and asks the Mjolnir gateway to publish one
+     TXT for an envelope and CSR hash; the Mjolnir gateway runs
+     `DnsChallengeGate` in front of its Cloudflare client. This is what the
+     accepted design describes, and the adapter can do nothing but write a
+     verified challenge. It needs one seam change here (complete against a
+     remote publisher, not a local gate) and one endpoint there.
+   - **Adapter as courier and gate.** The Mjolnir gateway also runs the order
+     with its own ACME account; the mesh side sends a CSR, receives the
+     challenge details, returns the signed envelope, and receives the chain.
+     Routers then need no ACME client for the project zone, but the exchange
+     is two round trips with order state held server-side, and every mesh
+     shares one account's rate limits.
 2. **Host to courier.** An offline host needs the prepared order's public
    details and returns a `CourierPayload`; the gateway returns the chain. The
    mesh transport for that exchange is undecided.
