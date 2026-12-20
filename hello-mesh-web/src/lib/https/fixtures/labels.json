@@ -1,17 +1,38 @@
 [
 	{
-		"name": "BLAKE3 empty input",
-		"owner_pubkey_hex": "",
-		"label": "v4jutopv7gq2nica"
-	},
-	{
-		"name": "RFC 8032 Ed25519 test vector 1 public key",
+		"name": "RFC 8032 Ed25519 test vector 1 public key, node",
+		"kind": "node",
 		"owner_pubkey_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-		"label": "nqyqieti6rywbhdz"
+		"label": "c5vttf3657cgyshy"
 	},
 	{
-		"name": "sequential 32-byte key",
+		"name": "RFC 8032 Ed25519 test vector 1 public key, app",
+		"kind": "app",
+		"owner_pubkey_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+		"label": "74m6o7vk72fhhy42"
+	},
+	{
+		"name": "sequential 32-byte key, node",
+		"kind": "node",
 		"owner_pubkey_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-		"label": "4uuosv4yan67iecu"
+		"label": "fn77f3hhtzlcwwts"
+	},
+	{
+		"name": "sequential 32-byte key, app",
+		"kind": "app",
+		"owner_pubkey_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+		"label": "7znwqd6duamotgdb"
+	},
+	{
+		"name": "all-zero 32-byte key, node",
+		"kind": "node",
+		"owner_pubkey_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+		"label": "rtkalzw3rjwylfpi"
+	},
+	{
+		"name": "all-zero 32-byte key, app",
+		"kind": "app",
+		"owner_pubkey_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+		"label": "y3huwbghillemvax"
 	}
 ]

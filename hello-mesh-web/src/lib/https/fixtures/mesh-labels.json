@@ -1,0 +1,20 @@
+[
+	{
+		"name": "guild id 0x11 repeated",
+		"guild_id_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+		"house_prefix_hex": "812b228aca",
+		"label": "qevsfcwk"
+	},
+	{
+		"name": "guild id 0x22 repeated",
+		"guild_id_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+		"house_prefix_hex": "8f78a92caa",
+		"label": "r54kslfk"
+	},
+	{
+		"name": "sequential 32-byte guild id",
+		"guild_id_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+		"house_prefix_hex": "b443317f0d",
+		"label": "wrbtc7yn"
+	}
+]

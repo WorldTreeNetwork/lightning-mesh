@@ -47,6 +47,12 @@ Optional keys, with defaults: `account_key_file`
 (`/var/run/mjolnir/https-names.json`), `contacts`,
 `external_account_binding` (`key_id`, `hmac_key_file`), `extra_roots_file`.
 
+`fqdn` is `<key-label>.<mesh-label>.<zone>`. The key label must be a label of
+the key in `owner_key_file` (for a router's front desk, its node label:
+`mjolnir_mesh::https_label(HttpsLabelKind::Node, ..)`), or signing the
+authorization fails. The mesh label is `mjolnir_mesh::house_mesh_label` of the
+house guild id. Nothing composes the name for you yet.
+
 The Cloudflare token needs only "Zone / DNS / Edit" on the one zone.
 
 ## Testing

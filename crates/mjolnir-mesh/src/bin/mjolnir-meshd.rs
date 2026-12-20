@@ -7679,13 +7679,14 @@ async fn reconcile_dnsmasq_uci() {
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    let mesh_label = Command::new("uci")
-        .args(["-q", "get", "mjolnir.https.mesh_label"])
-        .output()
-        .await
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    // The mesh label is the house prefix: it follows the guild this node is
+    // assigned to, from the same file as the house ULA. No guild, no label,
+    // no HTTPS suffix.
+    let mesh_label = mjolnir_mesh::mesh_label_from_guild_text(
+        std::fs::read_to_string(mjolnir_mesh::tun::HOUSE_GUILD_PATH)
+            .ok()
+            .as_deref(),
+    );
     let https_zone = Command::new("uci")
         .args(["-q", "get", "mjolnir.https.zone"])
         .output()
@@ -7693,21 +7694,24 @@ async fn reconcile_dnsmasq_uci() {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-    let https_config = match mjolnir_mesh::https_alias::https_dnsmasq_config(
-        mesh_label.as_deref(),
-        https_zone.as_deref(),
-    ) {
-        Ok(config) => config,
-        Err(error) => {
-            warn!(%error, "ignoring invalid mjolnir HTTPS DNS suffix");
-            None
-        }
-    };
-    let https_plan = mjolnir_mesh::https_alias::https_dnsmasq_plan(
-        &current_server_list,
-        &current_rebind_domains,
-        https_config.as_ref(),
-    );
+    // An invalid configured zone leaves the HTTPS entries untouched.
+    let https_plan =
+        match mjolnir_mesh::https_alias::https_zone(https_zone.as_deref()).and_then(|zone| {
+            let config =
+                mjolnir_mesh::https_alias::https_dnsmasq_config(mesh_label.as_deref(), Some(zone))?;
+            Ok(mjolnir_mesh::https_alias::https_dnsmasq_plan(
+                &current_server_list,
+                &current_rebind_domains,
+                zone,
+                config.as_ref(),
+            ))
+        }) {
+            Ok(plan) => plan,
+            Err(error) => {
+                warn!(%error, "ignoring invalid mjolnir HTTPS DNS suffix");
+                Default::default()
+            }
+        };
     if dnsmasq_uci_is_current(
         &current_server_list,
         &current_dhcp_options,

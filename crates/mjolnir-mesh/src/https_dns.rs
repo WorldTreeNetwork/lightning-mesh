@@ -245,6 +245,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
 
     use super::*;
+    use crate::HttpsLabelKind;
     use crate::{https_issuance::IssuanceAuthorization, https_issuance::sign_issuance_envelope};
 
     const NOW: u64 = 1_800_000_000;
@@ -254,11 +255,11 @@ mod tests {
         SigningKey::from_bytes(&[7; 32])
     }
 
-    fn authorization(zone: &str, kind: char) -> IssuanceAuthorization {
+    fn authorization(zone: &str, kind: HttpsLabelKind) -> IssuanceAuthorization {
         IssuanceAuthorization {
             fqdn: format!(
-                "{kind}-{}.house.{zone}",
-                crate::https_label(&owner().verifying_key().to_bytes())
+                "{}.house.{zone}",
+                crate::https_label(kind, &owner().verifying_key().to_bytes())
             ),
             txt_digest: "A".repeat(43),
             acme_account: "https://acme.example/acct/1".to_owned(),
@@ -279,7 +280,7 @@ mod tests {
     #[test]
     fn https_dns_publishes_apps_and_routers_in_project_and_bring_your_own_zones() {
         for zone in ["mesh.worldtree.network", "my-home.example"] {
-            for kind in ['a', 'n'] {
+            for kind in HttpsLabelKind::ALL {
                 let mut gate = gate(zone);
                 let auth = authorization(zone, kind);
                 let envelope = signed(&auth);
@@ -307,7 +308,7 @@ mod tests {
 
     #[test]
     fn https_dns_replay_uses_local_and_supplied_history_and_appends_decisions() {
-        let auth = authorization("mesh.worldtree.network", 'a');
+        let auth = authorization("mesh.worldtree.network", HttpsLabelKind::App);
         let envelope = signed(&auth);
         let mut gate = gate("mesh.worldtree.network");
         let empty = BTreeSet::new();
@@ -345,7 +346,7 @@ mod tests {
 
     #[test]
     fn https_dns_refused_authorizations_never_reach_writer_or_consume_nonce() {
-        let auth = authorization("mesh.worldtree.network", 'a');
+        let auth = authorization("mesh.worldtree.network", HttpsLabelKind::App);
         let envelope = signed(&auth);
         let cases = [
             (
@@ -389,7 +390,7 @@ mod tests {
 
     #[test]
     fn https_dns_zone_checks_whole_labels_and_rejects_apex() {
-        let auth = authorization("mesh.worldtree.network", 'a');
+        let auth = authorization("mesh.worldtree.network", HttpsLabelKind::App);
         for zone in ["other.example", "esh.worldtree.network", &auth.fqdn] {
             let mut gate = gate(zone);
             let result = gate.submit(
@@ -438,7 +439,7 @@ mod tests {
             "c".repeat(63),
             "d".repeat(20)
         );
-        let auth = authorization(&zone, 'a');
+        let auth = authorization(&zone, HttpsLabelKind::App);
         assert!(auth.fqdn.len() <= 253);
         let mut gate = gate(&zone);
         assert_eq!(
@@ -458,7 +459,7 @@ mod tests {
 
     #[test]
     fn https_dns_retains_full_owner_history_without_pruning() {
-        let auth = authorization("mesh.worldtree.network", 'a');
+        let auth = authorization("mesh.worldtree.network", HttpsLabelKind::App);
         let historical_owner = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
         let history = BTreeSet::from([historical_owner]);
         let mut gate = gate("mesh.worldtree.network");
@@ -510,7 +511,7 @@ mod tests {
         }
         let mut gate =
             DnsChallengeGate::new("mesh.worldtree.network", FailingWriter::default()).unwrap();
-        let auth = authorization("mesh.worldtree.network", 'a');
+        let auth = authorization("mesh.worldtree.network", HttpsLabelKind::App);
         let envelope = signed(&auth);
         let result = gate.submit(&envelope, &CSR, NOW, &BTreeSet::new(), &BTreeSet::new());
         assert_eq!(
@@ -542,7 +543,7 @@ mod tests {
             value: "A".repeat(43),
         };
         assert_eq!(gate.retract(&foreign), Err(DnsChallengeError::NotPublished));
-        let auth = authorization("mesh.worldtree.network", 'n');
+        let auth = authorization("mesh.worldtree.network", HttpsLabelKind::Node);
         let record = gate
             .submit(
                 &signed(&auth),

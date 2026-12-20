@@ -98,7 +98,7 @@ test('plain HTTP: no service worker, no cookies, trusted entry to the HTTPS fron
 
 	const entry = page.getByTestId('trusted-entry');
 	await expect(entry).toBeVisible();
-	const url = 'https://n-abcdefghijklmnop.frontdesk.test/';
+	const url = 'https://abcdefghijklmnop.frontdesk.test/';
 	await expect(entry.getByRole('link', { name: url })).toHaveAttribute('href', url);
 	await expect(page.getByTestId('trusted-entry-qr')).toHaveAttribute(
 		'aria-label',

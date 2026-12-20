@@ -35,8 +35,8 @@ describe('qr', () => {
 	});
 
 	it('is deterministic and adds a 4-module quiet zone', () => {
-		const url = 'https://n-abcdefghijklmnop.q7xk2mfjz3n4vb6a.mesh.worldtree.network/';
+		const url = 'https://abcdefghijklmnop.qevsfcwk.mesh.worldtree.network/';
 		expect(qrSvgPath(url)).toEqual(qrSvgPath(url));
-		expect(qrSvgPath(url).size).toBe(37 + 8);
+		expect(qrSvgPath(url).size).toBe(33 + 8);
 	});
 });

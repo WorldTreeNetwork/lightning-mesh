@@ -695,6 +695,7 @@ mod tests {
     use ed25519_dalek::Signer;
 
     use super::*;
+    use crate::HttpsLabelKind;
     use crate::https_dns::{ChallengeTxtRecord, InMemoryTxtWriter};
 
     const NOW: u64 = 1_800_000_000;
@@ -823,10 +824,10 @@ mod tests {
         SigningKey::from_bytes(&[7; 32])
     }
 
-    fn fqdn(kind: char) -> String {
+    fn fqdn(kind: HttpsLabelKind) -> String {
         format!(
-            "{kind}-{}.house.mesh.worldtree.network",
-            crate::https_label(&owner().verifying_key().to_bytes())
+            "{}.house.mesh.worldtree.network",
+            crate::https_label(kind, &owner().verifying_key().to_bytes())
         )
     }
 
@@ -837,7 +838,7 @@ mod tests {
         }
     }
 
-    fn order(kind: char, status: OrderStatus) -> AcmeOrder {
+    fn order(kind: HttpsLabelKind, status: OrderStatus) -> AcmeOrder {
         AcmeOrder {
             url: "https://acme.example/order/1".into(),
             finalize_url: "https://acme.example/finalize/1".into(),
@@ -852,7 +853,7 @@ mod tests {
         }
     }
 
-    fn authorization(kind: char, status: AuthorizationStatus) -> AcmeAuthorization {
+    fn authorization(kind: HttpsLabelKind, status: AuthorizationStatus) -> AcmeAuthorization {
         AcmeAuthorization {
             identifier: order(kind, OrderStatus::Pending).identifiers.remove(0),
             wildcard: false,
@@ -906,7 +907,7 @@ mod tests {
         )
     }
 
-    fn preparation_steps(kind: char) -> VecDeque<Step> {
+    fn preparation_steps(kind: HttpsLabelKind) -> VecDeque<Step> {
         let order = order(kind, OrderStatus::Pending);
         VecDeque::from([
             Step::NewOrder(
@@ -923,7 +924,9 @@ mod tests {
         ])
     }
 
-    fn prepared(kind: char) -> (AcmeClient<ScriptedDirectory>, PreparedOrder, CourierPayload) {
+    fn prepared(
+        kind: HttpsLabelKind,
+    ) -> (AcmeClient<ScriptedDirectory>, PreparedOrder, CourierPayload) {
         let mut client = AcmeClient::new(
             ScriptedDirectory {
                 account: account(),
@@ -940,7 +943,7 @@ mod tests {
         (client, prepared, payload)
     }
 
-    fn completion_steps(kind: char, csr_der: &[u8]) -> VecDeque<Step> {
+    fn completion_steps(kind: HttpsLabelKind, csr_der: &[u8]) -> VecDeque<Step> {
         let order = order(kind, OrderStatus::Valid);
         let mut pending = authorization(kind, AuthorizationStatus::Pending);
         pending.challenges[1].status = ChallengeStatus::Processing;
@@ -981,7 +984,7 @@ mod tests {
 
     #[test]
     fn https_acme_courier_round_trip_classic_dns01_for_apps_and_routers() {
-        for kind in ['a', 'n'] {
+        for kind in HttpsLabelKind::ALL {
             let (mut client, prepared, payload) = prepared(kind);
             client.transport.steps = completion_steps(kind, &payload.csr_der);
             let writer = JournalWriter {
@@ -1029,7 +1032,7 @@ mod tests {
 
     #[test]
     fn https_acme_payload_has_only_envelope_and_csr_and_never_host_key_seed() {
-        let (_, _, payload) = prepared('a');
+        let (_, _, payload) = prepared(HttpsLabelKind::App);
         let wire = serde_json::to_vec(&payload).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&wire).unwrap();
         let object = value.as_object().unwrap();
@@ -1051,7 +1054,7 @@ mod tests {
     #[test]
     fn https_acme_rejects_forgery_csr_substitution_expiry_and_replay_before_ready() {
         for case in ["forged", "csr", "expired", "replayed"] {
-            let (mut client, prepared, mut payload) = prepared('a');
+            let (mut client, prepared, mut payload) = prepared(HttpsLabelKind::App);
             let mut gate =
                 DnsChallengeGate::new("mesh.worldtree.network", InMemoryTxtWriter::default())
                     .unwrap();
@@ -1100,7 +1103,7 @@ mod tests {
     #[test]
     fn https_acme_binds_signed_name_account_and_digest_to_prepared_order() {
         for case in ["name", "account", "digest", "transport-account"] {
-            let (mut client, prepared, mut payload) = prepared('a');
+            let (mut client, prepared, mut payload) = prepared(HttpsLabelKind::App);
             let mut auth = prepared
                 .authorization(&payload.csr_der, "01".repeat(16), NOW + 3600)
                 .unwrap();
@@ -1126,7 +1129,7 @@ mod tests {
     #[test]
     fn https_acme_gate_refusal_and_writer_failure_never_signal_ready() {
         for case in ["zone", "writer", "gate-replay"] {
-            let (mut client, prepared, payload) = prepared('a');
+            let (mut client, prepared, payload) = prepared(HttpsLabelKind::App);
             let writer = JournalWriter {
                 events: client.transport.events.clone(),
                 fail: case == "writer",
@@ -1171,7 +1174,7 @@ mod tests {
     #[test]
     fn https_acme_directory_failures_and_bounded_authorization_polling() {
         for case in ["transport", "invalid", "limit", "changed-challenge"] {
-            let (mut client, prepared, payload) = prepared('a');
+            let (mut client, prepared, payload) = prepared(HttpsLabelKind::App);
             client.max_polls = 2;
             client
                 .transport
@@ -1185,12 +1188,12 @@ mod tests {
                 "invalid" => {
                     client.transport.steps.push_back(Step::Authorization(
                         prepared.order.authorization_urls[0].clone(),
-                        authorization('a', AuthorizationStatus::Invalid),
+                        authorization(HttpsLabelKind::App, AuthorizationStatus::Invalid),
                     ));
                     AcmeError::Rejected
                 }
                 "changed-challenge" => {
-                    let mut auth = authorization('a', AuthorizationStatus::Valid);
+                    let mut auth = authorization(HttpsLabelKind::App, AuthorizationStatus::Valid);
                     auth.challenges[1].token = "D".repeat(32);
                     client.transport.steps.push_back(Step::Authorization(
                         prepared.order.authorization_urls[0].clone(),
@@ -1202,7 +1205,7 @@ mod tests {
                     for _ in 0..2 {
                         client.transport.steps.push_back(Step::Authorization(
                             prepared.order.authorization_urls[0].clone(),
-                            authorization('a', AuthorizationStatus::Pending),
+                            authorization(HttpsLabelKind::App, AuthorizationStatus::Pending),
                         ));
                     }
                     AcmeError::PollLimit
@@ -1226,7 +1229,7 @@ mod tests {
     #[test]
     fn https_acme_refuses_non_dns01_and_wrong_directory_identifier() {
         for case in ["http-only", "identifier", "wildcard", "token"] {
-            let mut steps = preparation_steps('a');
+            let mut steps = preparation_steps(HttpsLabelKind::App);
             let Step::Authorization(_, auth) = steps.back_mut().unwrap() else {
                 unreachable!()
             };
@@ -1234,7 +1237,7 @@ mod tests {
                 "http-only" => {
                     auth.challenges.pop();
                 }
-                "identifier" => auth.identifier.value = fqdn('n'),
+                "identifier" => auth.identifier.value = fqdn(HttpsLabelKind::Node),
                 "wildcard" => auth.wildcard = true,
                 _ => auth.challenges[1].token.push('='),
             }
@@ -1247,7 +1250,7 @@ mod tests {
                 2,
             );
             assert!(matches!(
-                client.prepare(&fqdn('a')),
+                client.prepare(&fqdn(HttpsLabelKind::App)),
                 Err(AcmeError::Protocol(_))
             ));
         }
@@ -1256,19 +1259,22 @@ mod tests {
     #[test]
     fn https_acme_order_poll_failures_stop_before_certificate_download() {
         for case in ["invalid", "limit", "binding", "empty-cert", "missing-cert"] {
-            let (mut client, prepared, payload) = prepared('a');
+            let (mut client, prepared, payload) = prepared(HttpsLabelKind::App);
             client.max_polls = 1;
             let order = prepared.order.clone();
             client.transport.steps = VecDeque::from([
                 Step::Ready(prepared.challenge.url.clone()),
                 Step::Authorization(
                     order.authorization_urls[0].clone(),
-                    authorization('a', AuthorizationStatus::Valid),
+                    authorization(HttpsLabelKind::App, AuthorizationStatus::Valid),
                 ),
-                Step::Order(order.url.clone(), self::order('a', OrderStatus::Ready)),
+                Step::Order(
+                    order.url.clone(),
+                    self::order(HttpsLabelKind::App, OrderStatus::Ready),
+                ),
                 Step::Finalize(order.finalize_url.clone(), payload.csr_der.clone()),
             ]);
-            let mut response = self::order('a', OrderStatus::Valid);
+            let mut response = self::order(HttpsLabelKind::App, OrderStatus::Valid);
             let expected = match case {
                 "invalid" => {
                     response.status = OrderStatus::Invalid;
@@ -1279,7 +1285,7 @@ mod tests {
                     AcmeError::PollLimit
                 }
                 "binding" => {
-                    response.identifiers[0].value = fqdn('n');
+                    response.identifiers[0].value = fqdn(HttpsLabelKind::Node);
                     AcmeError::OrderBinding
                 }
                 "missing-cert" => {
@@ -1327,7 +1333,7 @@ mod tests {
         assert_eq!(csr_spki_sha256(&indefinite), Err(AcmeError::Csr));
         assert_eq!(csr_spki_sha256(b"not a CSR"), Err(AcmeError::Csr));
         assert_eq!(csr_spki_sha256(&spki), Err(AcmeError::Csr));
-        let (_, prepared, payload) = prepared('a');
+        let (_, prepared, payload) = prepared(HttpsLabelKind::App);
         let mut auth = prepared
             .authorization(&payload.csr_der, "01".repeat(16), NOW + 3600)
             .unwrap();

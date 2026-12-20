@@ -11,7 +11,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::https_label;
+use crate::https_label::{KeyLabels, https_key_labels, is_https_key_label};
 
 pub const ISSUANCE_DOMAIN_LINE: &[u8] = b"mjolnir-https-issuance:v1\n";
 pub const MAX_ISSUANCE_LIFETIME_SECS: u64 = 3600;
@@ -21,7 +21,7 @@ pub const MAX_ISSUANCE_LIFETIME_SECS: u64 = 3600;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IssuanceAuthorization {
-    /// Normalized ASCII `a-<owner-label>.<mesh>.<zone>` or `n-...` name.
+    /// Normalized ASCII `<owner-label>.<mesh-label>.<zone>` name.
     pub fqdn: String,
     /// Unpadded base64url SHA-256 DNS-01 digest (43 characters).
     pub txt_digest: String,
@@ -102,7 +102,7 @@ pub fn sign_issuance_envelope(
     owner_key: &SigningKey,
 ) -> Result<String, IssuanceError> {
     let owner_pubkey = owner_key.verifying_key().to_bytes();
-    validate_authorization(authorization, &owner_pubkey, https_label)?;
+    validate_authorization(authorization, &owner_pubkey, https_key_labels)?;
     let payload = authorization.compact_json()?;
     let signature = owner_key.sign(&signed_bytes(&payload));
     Ok(format!(
@@ -133,7 +133,7 @@ pub fn verify_issuance_envelope(
         now,
         seen_nonces,
         retained_owner_pubkeys,
-        https_label,
+        https_key_labels,
     )
 }
 
@@ -143,7 +143,7 @@ fn verify_issuance_envelope_with(
     now: u64,
     seen_nonces: &BTreeSet<String>,
     retained_owner_pubkeys: &BTreeSet<[u8; 32]>,
-    labeler: fn(&[u8]) -> String,
+    labeler: KeyLabels,
 ) -> Result<VerifiedIssuanceAuthorization, IssuanceError> {
     // Match verify_alias_envelope's transport and reserialization discipline,
     // including its allowance for one conventional final file newline.
@@ -200,11 +200,12 @@ fn verify_issuance_envelope_with(
     if seen_nonces.contains(&authorization.nonce) {
         return Err(IssuanceError::ReplayedNonce);
     }
-    let label = labeler(&owner_pubkey);
-    if retained_owner_pubkeys
-        .iter()
-        .any(|retained| retained != &owner_pubkey && labeler(retained) == label)
-    {
+    // A retained key reserves both of its labels (node and app), whichever
+    // one it was first seen under.
+    let label = authorization.fqdn.split('.').next().unwrap_or("");
+    if retained_owner_pubkeys.iter().any(|retained| {
+        retained != &owner_pubkey && labeler(retained).iter().any(|other| other == label)
+    }) {
         return Err(IssuanceError::LabelCollision);
     }
     Ok(VerifiedIssuanceAuthorization {
@@ -224,7 +225,7 @@ fn signed_bytes(payload: &str) -> Vec<u8> {
 fn validate_authorization(
     authorization: &IssuanceAuthorization,
     owner_pubkey: &[u8; 32],
-    labeler: fn(&[u8]) -> String,
+    labeler: KeyLabels,
 ) -> Result<(), IssuanceError> {
     let fqdn = &authorization.fqdn;
     if fqdn.len() > 253 || !fqdn.is_ascii() {
@@ -244,11 +245,13 @@ fn validate_authorization(
     {
         return Err(IssuanceError::Fqdn);
     }
-    let owner_label = labels[0]
-        .strip_prefix("a-")
-        .or_else(|| labels[0].strip_prefix("n-"))
-        .ok_or(IssuanceError::Fqdn)?;
-    if owner_label != labeler(owner_pubkey) {
+    let owner_label = labels[0];
+    if !is_https_key_label(owner_label) {
+        return Err(IssuanceError::Fqdn);
+    }
+    // The name does not say whether its key is a node key or an app key; the
+    // key must derive the label in one of the two roles.
+    if !labeler(owner_pubkey).iter().any(|own| own == owner_label) {
         return Err(IssuanceError::WrongOwnerLabel);
     }
     // A SHA-256 base64url digest has 43 sextets, with two zero pad bits.
@@ -306,7 +309,7 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
     const CSR: [u8; 32] = [0x42; 32];
     const GOLDEN_PAYLOAD: &str = concat!(
-        r#"{"fqdn":"a-nqyqieti6rywbhdz.house.mesh.worldtree.network","txt_digest":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","acme_account":"https://acme.example/acct/1","csr_spki_sha256":""#,
+        r#"{"fqdn":"74m6o7vk72fhhy42.house.mesh.worldtree.network","txt_digest":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","acme_account":"https://acme.example/acct/1","csr_spki_sha256":""#,
         r#"4242424242424242424242424242424242424242424242424242424242424242","nonce":"000102030405060708090a0b0c0d0e0f","expires_at":1800003600}"#,
     );
 
@@ -360,8 +363,8 @@ mod tests {
         assert_eq!(
             envelope.split('\n').nth(2).unwrap(),
             concat!(
-                "sig=3fd98593b3e215b5ff2502f6d270b0e61ca988d62f26c6949f9965979ecc548f",
-                "862723c9e323e42c2c0a86751c86e697c7088a0a220b985c56a286017f653a02"
+                "sig=0cfbc085b39217fbe88762f6afcd79df799b4181982031cb1ec692da3a454942",
+                "f4cca4ccfde537bb9b9704d012197a2b1ff4c987b8dac42939d89562c9c7a202"
             )
         );
         let verified = verify(&envelope).unwrap();
@@ -507,12 +510,12 @@ mod tests {
     #[test]
     fn https_issuance_validates_identifiers_and_supports_router_names() {
         for (field, value) in [
-            ("fqdn", "a-nqyqieti6rywbhdz.house.mesh.worldtree.network."),
-            ("fqdn", "a-nqyqieti6rywbhdz.HOUSE.mesh.worldtree.network"),
-            ("fqdn", "a-nqyqieti6rywbhdz.housé.mesh.worldtree.network"),
+            ("fqdn", "74m6o7vk72fhhy42.house.mesh.worldtree.network."),
+            ("fqdn", "74m6o7vk72fhhy42.HOUSE.mesh.worldtree.network"),
+            ("fqdn", "74m6o7vk72fhhy42.housé.mesh.worldtree.network"),
             ("fqdn", "*.house.mesh.worldtree.network"),
-            ("fqdn", "a-nqyqieti6rywbhdz..mesh.worldtree.network"),
-            ("fqdn", "a-nqyqieti6rywbhdz.-house.mesh.worldtree.network"),
+            ("fqdn", "74m6o7vk72fhhy42..mesh.worldtree.network"),
+            ("fqdn", "74m6o7vk72fhhy42.-house.mesh.worldtree.network"),
             ("txt_digest", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"),
             ("txt_digest", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
             ("acme_account", "https:///acct/1"),
@@ -531,17 +534,38 @@ mod tests {
             );
             assert!(verify(&raw_envelope(&auth.compact_json().unwrap(), &owner())).is_err());
         }
+        // The same key's node label is a second, different name it may claim.
         let mut auth = authorization();
-        auth.fqdn = auth.fqdn.replacen("a-", "n-", 1);
+        auth.fqdn = auth
+            .fqdn
+            .replacen("74m6o7vk72fhhy42", "c5vttf3657cgyshy", 1);
         assert!(verify(&sign_issuance_envelope(&auth, &owner()).unwrap()).is_ok());
+        // The removed prefixed forms and the undomained hash are not names.
+        for stale in [
+            "a-74m6o7vk72fhhy42",
+            "n-c5vttf3657cgyshy",
+            "a-nqyqieti6rywbhdz",
+            "nqyqieti6rywbhdz",
+        ] {
+            let mut auth = authorization();
+            auth.fqdn = auth.fqdn.replacen("74m6o7vk72fhhy42", stale, 1);
+            assert!(
+                sign_issuance_envelope(&auth, &owner()).is_err(),
+                "signed {stale}"
+            );
+            assert!(
+                verify(&raw_envelope(&auth.compact_json().unwrap(), &owner())).is_err(),
+                "accepted {stale}"
+            );
+        }
     }
 
     #[test]
     fn https_issuance_retained_collision_fails_closed_for_both_owners() {
         // As in AliasTable tests, inject a collision rather than finding an
-        // 80-bit preimage. Production always uses the full-key https_label.
-        fn colliding_label(_: &[u8]) -> String {
-            "nqyqieti6rywbhdz".to_owned()
+        // 80-bit preimage. Production always uses the full-key labels.
+        fn colliding_label(_: &[u8; 32]) -> [String; 2] {
+            ["74m6o7vk72fhhy42".to_owned(), "c5vttf3657cgyshy".to_owned()]
         }
         let owners = [owner(), SigningKey::from_bytes(&[7; 32])];
         let history: BTreeSet<_> = owners

@@ -25,6 +25,7 @@ use mjolnir_acme::{
     jws::{AccountKey, ExternalAccountBinding},
 };
 use mjolnir_mesh::{
+    HttpsLabelKind,
     https_acme::{AcmeClient, CourierPayload, DirectoryTransport},
     https_dns::DnsChallengeGate,
     https_label,
@@ -94,8 +95,8 @@ fn pebble_issues_and_renews_with_no_manual_step() {
     // The name is plain input to everything under test. It derives from the
     // owner key only because the existing issuance gate requires that.
     let fqdn = format!(
-        "a-{}.house.{ZONE}",
-        https_label(&owner.verifying_key().to_bytes())
+        "{}.qevsfcwk.{ZONE}",
+        https_label(HttpsLabelKind::App, &owner.verifying_key().to_bytes())
     );
     let (_, account_pkcs8) = AccountKey::generate().unwrap();
 
@@ -169,8 +170,8 @@ fn pebble_node_goes_from_no_certificate_to_installed_then_renews_after_the_floor
     let root = dir.path();
     let owner = SigningKey::from_bytes(&[0x6b; 32]);
     let fqdn = format!(
-        "n-{}.house.{ZONE}",
-        https_label(&owner.verifying_key().to_bytes())
+        "{}.qevsfcwk.{ZONE}",
+        https_label(HttpsLabelKind::Node, &owner.verifying_key().to_bytes())
     );
     fs::write(
         root.join("node.secret"),

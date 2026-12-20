@@ -35,7 +35,8 @@ pub struct Config {
     #[arg(long)]
     pub tls_bind: Option<String>,
 
-    /// The single n-<label> DNS name accepted by the TLS listener.
+    /// The single `<node-key-label>.<mesh-label>.<zone>` DNS name accepted by
+    /// the TLS listener.
     #[arg(long)]
     pub tls_name: Option<String>,
 

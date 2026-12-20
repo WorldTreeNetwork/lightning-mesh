@@ -19,6 +19,7 @@ use std::{
 use ed25519_dalek::SigningKey;
 use mjolnir_acme::cloudflare::{CloudflareError, CloudflareTxtWriter, RECORD_COMMENT};
 use mjolnir_mesh::{
+    HttpsLabelKind,
     https_dns::{ChallengeTxtRecord, ChallengeTxtWriter, DnsChallengeGate},
     https_issuance::{IssuanceAuthorization, sign_issuance_envelope},
     https_label,
@@ -366,8 +367,8 @@ fn cloudflare_behind_the_gate_publishes_only_an_owner_authorized_challenge() {
     let now = 1_800_000_000;
     let authorization = IssuanceAuthorization {
         fqdn: format!(
-            "n-{}.house.mesh.example.net",
-            https_label(&owner.verifying_key().to_bytes())
+            "{}.qevsfcwk.mesh.example.net",
+            https_label(HttpsLabelKind::Node, &owner.verifying_key().to_bytes())
         ),
         txt_digest: "E".repeat(43),
         acme_account: "https://acme.example/acct/1".to_owned(),
@@ -379,7 +380,8 @@ fn cloudflare_behind_the_gate_publishes_only_an_owner_authorized_challenge() {
     let mut gate = DnsChallengeGate::new("mesh.example.net", mock.writer()).unwrap();
 
     // A forged envelope reaches the gate and never reaches Cloudflare.
-    let forged = envelope.replace("house", "other");
+    let forged = envelope.replace("qevsfcwk", "r54kslfk");
+    assert_ne!(forged, envelope);
     assert!(
         gate.submit(
             &forged,

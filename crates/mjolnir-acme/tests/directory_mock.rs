@@ -23,6 +23,7 @@ use mjolnir_acme::{
     jws::{AccountKey, ExternalAccountBinding},
 };
 use mjolnir_mesh::{
+    HttpsLabelKind,
     https_acme::{AcmeClient, AcmeError, CourierPayload},
     https_dns::{DnsChallengeGate, InMemoryTxtWriter},
     https_label,
@@ -349,8 +350,8 @@ fn fqdn() -> String {
     // The name is an input to the transport. The issuance gate, unchanged
     // here, still requires it to derive from the signing owner key.
     format!(
-        "a-{}.house.mesh.example.net",
-        https_label(&owner().verifying_key().to_bytes())
+        "{}.qevsfcwk.mesh.example.net",
+        https_label(HttpsLabelKind::App, &owner().verifying_key().to_bytes())
     )
 }
 

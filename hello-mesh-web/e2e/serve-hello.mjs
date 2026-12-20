@@ -53,7 +53,7 @@ writeFileSync(
 		// This router's installed certificate: the trusted-entry card offers it.
 		https_names: [
 			{
-				fqdn: 'n-abcdefghijklmnop.frontdesk.test',
+				fqdn: 'abcdefghijklmnop.frontdesk.test',
 				not_after: Math.floor(Date.now() / 1000) + 30 * 86400,
 				state: 'ok'
 			}

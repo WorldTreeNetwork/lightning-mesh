@@ -102,5 +102,8 @@ pub use crdt::{
     sync::{GossipError, GossipSync, GossipTransport},
     users::{UserBook, UserEntry},
 };
-pub use https_label::https_label;
+pub use https_label::{
+    HTTPS_APP_LABEL_CONTEXT, HTTPS_NODE_LABEL_CONTEXT, HttpsLabelKind, house_mesh_label,
+    https_label, is_house_mesh_label, is_https_key_label, mesh_label_from_guild_text,
+};
 pub use roster::{PeerEntry, PeerRoster, RosterError};

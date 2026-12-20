@@ -15,7 +15,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::https_label;
+use crate::https_label::{KeyLabels, https_key_labels, is_house_mesh_label, is_https_key_label};
 
 pub const ALIAS_DOMAIN_LINE: &[u8] = b"mjolnir-https-alias:v1\n";
 pub const DEFAULT_HTTPS_ZONE: &str = "mesh.worldtree.network";
@@ -75,12 +75,12 @@ pub enum AliasError {
 
 /// Parse and verify a complete three-line transport envelope.
 pub fn verify_alias_envelope(envelope: &str) -> Result<VerifiedAliasRecord, AliasError> {
-    verify_alias_envelope_with(envelope, https_label)
+    verify_alias_envelope_with(envelope, https_key_labels)
 }
 
 fn verify_alias_envelope_with(
     envelope: &str,
-    labeler: fn(&[u8]) -> String,
+    labeler: KeyLabels,
 ) -> Result<VerifiedAliasRecord, AliasError> {
     if envelope.contains('\r') {
         return Err(AliasError::Envelope);
@@ -134,7 +134,7 @@ fn verify_alias_envelope_with(
 
     validate_fqdn(&record.fqdn)?;
     let owner_label = fqdn_owner_label(&record.fqdn).ok_or(AliasError::Fqdn)?;
-    if owner_label != labeler(&owner_pubkey) {
+    if !labeler(&owner_pubkey).iter().any(|own| own == owner_label) {
         return Err(AliasError::WrongOwnerLabel);
     }
     let addr: Ipv4Addr = record.addr.parse().map_err(|_| AliasError::Address)?;
@@ -193,19 +193,8 @@ fn valid_dns_label(label: &str) -> bool {
 }
 
 fn fqdn_owner_label(fqdn: &str) -> Option<&str> {
-    let first = fqdn.split('.').next()?;
-    let label = first
-        .strip_prefix("a-")
-        .or_else(|| first.strip_prefix("n-"))?;
-    if label.len() == 16
-        && label
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte))
-    {
-        Some(label)
-    } else {
-        None
-    }
+    let label = fqdn.split('.').next()?;
+    is_https_key_label(label).then_some(label)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +217,8 @@ enum AliasHead {
 struct AliasState {
     heads: BTreeMap<([u8; 32], String), AliasHead>,
     /// Append-only by contract. Tombstones and expiry never remove an owner.
+    /// A key is filed under both of its labels (node and app), so the history
+    /// is a plain set of keys and reads the same before and after a restart.
     owners_by_label: BTreeMap<String, BTreeSet<[u8; 32]>>,
 }
 
@@ -239,14 +230,14 @@ struct AliasState {
 #[derive(Clone)]
 pub struct AliasTable {
     state: Arc<RwLock<AliasState>>,
-    labeler: fn(&[u8]) -> String,
+    labeler: KeyLabels,
 }
 
 impl Default for AliasTable {
     fn default() -> Self {
         Self {
             state: Arc::new(RwLock::new(AliasState::default())),
-            labeler: https_label,
+            labeler: https_key_labels,
         }
     }
 }
@@ -267,11 +258,13 @@ impl AliasTable {
                 if key.is_weak() {
                     return Err(AliasError::InvalidOwnerKey);
                 }
-                state
-                    .owners_by_label
-                    .entry((table.labeler)(&owner))
-                    .or_default()
-                    .insert(owner);
+                for label in (table.labeler)(&owner) {
+                    state
+                        .owners_by_label
+                        .entry(label)
+                        .or_default()
+                        .insert(owner);
+                }
             }
         }
         Ok(table)
@@ -281,12 +274,22 @@ impl AliasTable {
     /// the table or its retained collision history.
     pub fn apply_envelope(&self, envelope: &str) -> Result<ApplyAlias, AliasError> {
         let verified = verify_alias_envelope_with(envelope, self.labeler)?;
-        let label = (self.labeler)(&verified.owner_pubkey);
+        let named = fqdn_owner_label(&verified.record.fqdn)
+            .ok_or(AliasError::Fqdn)?
+            .to_owned();
         let key = (verified.owner_pubkey, verified.record.fqdn.clone());
         let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
-        let owners = state.owners_by_label.entry(label).or_default();
-        owners.insert(verified.owner_pubkey);
-        let collided = owners.len() > 1;
+        for label in (self.labeler)(&verified.owner_pubkey) {
+            state
+                .owners_by_label
+                .entry(label)
+                .or_default()
+                .insert(verified.owner_pubkey);
+        }
+        let collided = state
+            .owners_by_label
+            .get(&named)
+            .is_some_and(|owners| owners.len() > 1);
 
         let outcome = match state.heads.get(&key) {
             None => {
@@ -350,15 +353,16 @@ impl AliasTable {
 
     pub fn retained_owner_pubkeys(&self) -> Vec<[u8; 32]> {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
-        state
+        let owners: BTreeSet<[u8; 32]> = state
             .owners_by_label
             .values()
             .flat_map(|owners| owners.iter().copied())
-            .collect()
+            .collect();
+        owners.into_iter().collect()
     }
 
     #[cfg(test)]
-    fn with_labeler(labeler: fn(&[u8]) -> String) -> Self {
+    fn with_labeler(labeler: KeyLabels) -> Self {
         Self {
             state: Arc::new(RwLock::new(AliasState::default())),
             labeler,
@@ -404,9 +408,26 @@ impl HttpsDnsmasqPlan {
     }
 }
 
+/// The configured HTTPS zone, or the project default when unset.
+pub fn https_zone(zone: Option<&str>) -> Result<&str, AliasError> {
+    let zone = zone
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_HTTPS_ZONE);
+    if zone.split('.').count() < 2
+        || zone.split('.').any(|label| !valid_dns_label(label))
+        || zone.len() > 253
+    {
+        return Err(AliasError::DnsmasqName);
+    }
+    Ok(zone)
+}
+
 /// Build the exact child suffix dnsmasq may forward and rebind-exempt.
-/// `None`/empty `mesh_label` disables the feature. The parent-zone forms are
-/// returned only so reconciliation can remove them; they are never desired.
+/// `mesh_label` is the house's label (`house_mesh_label` of the node's
+/// guild); `None`/empty means the node has no house and disables the
+/// feature. The parent-zone forms are returned only so reconciliation can
+/// remove them; they are never desired.
 pub fn https_dnsmasq_config(
     mesh_label: Option<&str>,
     zone: Option<&str>,
@@ -414,15 +435,8 @@ pub fn https_dnsmasq_config(
     let Some(mesh_label) = mesh_label.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    let zone = zone
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_HTTPS_ZONE);
-    if !valid_dns_label(mesh_label)
-        || zone.split('.').count() < 2
-        || zone.split('.').any(|label| !valid_dns_label(label))
-        || zone.len() > 253
-    {
+    let zone = https_zone(zone)?;
+    if !valid_dns_label(mesh_label) {
         return Err(AliasError::DnsmasqName);
     }
     let suffix = format!("{mesh_label}.{zone}");
@@ -435,20 +449,63 @@ pub fn https_dnsmasq_config(
     }))
 }
 
+/// Entries of the shape this module writes for a house under `zone`
+/// (`/<8-character mesh label>.<zone>/<tail>`), other than `keep`.
+fn other_house_entries(
+    entries: &[&str],
+    zone: &str,
+    tail: &str,
+    keep: Option<&str>,
+) -> Vec<String> {
+    let mut stale: Vec<String> = Vec::new();
+    for entry in entries {
+        let is_house = entry
+            .strip_prefix('/')
+            .and_then(|rest| rest.strip_suffix(tail))
+            .and_then(|rest| rest.strip_suffix('/'))
+            .and_then(|suffix| suffix.strip_suffix(zone))
+            .and_then(|label| label.strip_suffix('.'))
+            .is_some_and(is_house_mesh_label);
+        if is_house && Some(*entry) != keep && !stale.iter().any(|seen| seen == entry) {
+            stale.push((*entry).to_owned());
+        }
+    }
+    stale
+}
+
 /// Plan an idempotent exact-suffix reconciliation. A mistakenly configured
 /// parent-zone entry is removed. Duplicate child entries are collapsed to
-/// exactly one by deleting the value and adding it once.
+/// exactly one by deleting the value and adding it once. Entries for any
+/// other house under `zone` are removed, so a node that changes or loses its
+/// guild stops forwarding and rebind-exempting the house it left. `zone` is
+/// the validated zone (`https_zone`); `config` is absent for a node with no
+/// house.
 pub fn https_dnsmasq_plan(
     current_server_list: &str,
     current_rebind_domains: &str,
+    zone: &str,
     config: Option<&HttpsDnsmasqConfig>,
 ) -> HttpsDnsmasqPlan {
-    let Some(config) = config else {
-        return HttpsDnsmasqPlan::default();
-    };
     let servers: Vec<&str> = current_server_list.split_whitespace().collect();
     let rebinds: Vec<&str> = current_rebind_domains.split_whitespace().collect();
-    let mut plan = HttpsDnsmasqPlan::default();
+    let mut plan = HttpsDnsmasqPlan {
+        delete_servers: other_house_entries(
+            &servers,
+            zone,
+            "127.0.0.1#5335",
+            config.map(|config| config.server_line.as_str()),
+        ),
+        delete_rebind_domains: other_house_entries(
+            &rebinds,
+            zone,
+            "",
+            config.map(|config| config.rebind_domain.as_str()),
+        ),
+        ..HttpsDnsmasqPlan::default()
+    };
+    let Some(config) = config else {
+        return plan;
+    };
 
     if servers.contains(&config.parent_server_line.as_str()) {
         plan.delete_servers.push(config.parent_server_line.clone());
@@ -487,6 +544,7 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     use super::*;
+    use crate::{HttpsLabelKind, https_label};
 
     fn lower_hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -517,9 +575,13 @@ mod tests {
     }
 
     fn fqdn(key: &SigningKey) -> String {
+        kind_fqdn(HttpsLabelKind::App, key)
+    }
+
+    fn kind_fqdn(kind: HttpsLabelKind, key: &SigningKey) -> String {
         format!(
-            "a-{}.house.mesh.worldtree.network",
-            https_label(&key.verifying_key().to_bytes())
+            "{}.house.mesh.worldtree.network",
+            https_label(kind, &key.verifying_key().to_bytes())
         )
     }
 
@@ -563,15 +625,101 @@ mod tests {
         );
     }
 
-    fn collision_label(_key: &[u8]) -> String {
-        "aaaaaaaaaaaaaaaa".to_owned()
+    fn collision_label(_key: &[u8; 32]) -> [String; 2] {
+        ["aaaaaaaaaaaaaaaa".to_owned(), "bbbbbbbbbbbbbbbb".to_owned()]
+    }
+
+    #[test]
+    fn https_alias_one_key_has_distinct_node_and_app_names() {
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let node = kind_fqdn(HttpsLabelKind::Node, &key);
+        let app = kind_fqdn(HttpsLabelKind::App, &key);
+        assert_ne!(node, app);
+        let table = AliasTable::default();
+        table
+            .apply_envelope(&envelope(&key, &node, "10.42.9.1", 1, 0, 100))
+            .unwrap();
+        table
+            .apply_envelope(&envelope(&key, &app, "10.42.9.2", 1, 0, 100))
+            .unwrap();
+        assert_eq!(
+            table.lookup_a_at(&node, 50),
+            Some(vec!["10.42.9.1".parse().unwrap()])
+        );
+        assert_eq!(
+            table.lookup_a_at(&app, 50),
+            Some(vec!["10.42.9.2".parse().unwrap()])
+        );
+        // One key, however many names: the history holds it once.
+        assert_eq!(table.retained_owner_pubkeys().len(), 1);
+    }
+
+    #[test]
+    fn https_alias_prefixed_and_undomained_names_are_rejected() {
+        // RFC 8032 vector 1. `nqyqieti6rywbhdz` was its label under the
+        // removed undomained hash.
+        let key = SigningKey::from_bytes(&[
+            0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec,
+            0x2c, 0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03,
+            0x1c, 0xae, 0x7f, 0x60,
+        ]);
+        let pubkey = key.verifying_key().to_bytes();
+        let app = https_label(HttpsLabelKind::App, &pubkey);
+        let node = https_label(HttpsLabelKind::Node, &pubkey);
+        assert_eq!(app, "74m6o7vk72fhhy42");
+        let plain = "nqyqieti6rywbhdz".to_owned();
+        for (first, expected) in [
+            (format!("a-{app}"), AliasError::Fqdn),
+            (format!("n-{node}"), AliasError::Fqdn),
+            (plain, AliasError::WrongOwnerLabel),
+        ] {
+            let name = format!("{first}.house.mesh.worldtree.network");
+            let wire = envelope(&key, &name, "10.42.1.2", 1, 0, 100);
+            assert_eq!(verify_alias_envelope(&wire), Err(expected), "{name}");
+            assert_eq!(AliasTable::default().lookup_a_at(&name, 50), None);
+        }
+    }
+
+    #[test]
+    fn https_alias_collision_across_roles_fails_closed_after_restart() {
+        // One key's node label equals another key's app label. Whichever is
+        // seen first, and whether or not the history was restored from disk,
+        // neither name answers.
+        fn crossed(key: &[u8; 32]) -> [String; 2] {
+            if key == &SigningKey::from_bytes(&[4; 32]).verifying_key().to_bytes() {
+                ["cccccccccccccccc".to_owned(), "dddddddddddddddd".to_owned()]
+            } else {
+                ["eeeeeeeeeeeeeeee".to_owned(), "cccccccccccccccc".to_owned()]
+            }
+        }
+        let one = SigningKey::from_bytes(&[4; 32]);
+        let two = SigningKey::from_bytes(&[5; 32]);
+        let name = "cccccccccccccccc.house.mesh.worldtree.network";
+        let restored = AliasTable::with_labeler(crossed);
+        {
+            let mut state = restored.state.write().unwrap();
+            for label in crossed(&two.verifying_key().to_bytes()) {
+                state
+                    .owners_by_label
+                    .entry(label)
+                    .or_default()
+                    .insert(two.verifying_key().to_bytes());
+            }
+        }
+        assert_eq!(
+            restored
+                .apply_envelope(&envelope(&one, name, "10.42.1.4", 1, 0, 100))
+                .unwrap(),
+            ApplyAlias::LabelCollision
+        );
+        assert_eq!(restored.lookup_a_at(name, 50), None);
     }
 
     #[test]
     fn https_alias_collision_of_full_owner_keys_fails_closed() {
         let one = SigningKey::from_bytes(&[4; 32]);
         let two = SigningKey::from_bytes(&[5; 32]);
-        let name = "a-aaaaaaaaaaaaaaaa.house.mesh.worldtree.network";
+        let name = "aaaaaaaaaaaaaaaa.house.mesh.worldtree.network";
         let table = AliasTable::with_labeler(collision_label);
         table
             .apply_envelope(&envelope(&one, name, "10.42.1.4", 1, 0, 100))
@@ -628,13 +776,15 @@ mod tests {
 
     #[test]
     fn dnsmasq_https_suffix_is_exact_and_parent_is_never_desired() {
-        let config = https_dnsmasq_config(Some("house"), None).unwrap().unwrap();
-        assert_eq!(config.suffix, "house.mesh.worldtree.network");
+        let config = https_dnsmasq_config(Some("qevsfcwk"), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.suffix, "qevsfcwk.mesh.worldtree.network");
         assert_eq!(
             config.server_line,
-            "/house.mesh.worldtree.network/127.0.0.1#5335"
+            "/qevsfcwk.mesh.worldtree.network/127.0.0.1#5335"
         );
-        assert_eq!(config.rebind_domain, "/house.mesh.worldtree.network/");
+        assert_eq!(config.rebind_domain, "/qevsfcwk.mesh.worldtree.network/");
         assert_ne!(config.server_line, config.parent_server_line);
         assert_ne!(config.rebind_domain, config.parent_rebind_domain);
         assert_eq!(config.parent_rebind_domain, "/mesh.worldtree.network/");
@@ -651,10 +801,13 @@ mod tests {
 
     #[test]
     fn dnsmasq_parent_zone_is_removed_and_child_added_exactly_once() {
-        let config = https_dnsmasq_config(Some("house"), None).unwrap().unwrap();
+        let config = https_dnsmasq_config(Some("qevsfcwk"), None)
+            .unwrap()
+            .unwrap();
         let plan = https_dnsmasq_plan(
             "/mesh.worldtree.network/127.0.0.1#5335",
             "/mesh.worldtree.network/",
+            DEFAULT_HTTPS_ZONE,
             Some(&config),
         );
         assert_eq!(plan.delete_servers, vec![config.parent_server_line.clone()]);
@@ -665,19 +818,71 @@ mod tests {
         );
         assert_eq!(plan.add_rebind_domains, vec![config.rebind_domain.clone()]);
 
-        let converged =
-            https_dnsmasq_plan(&config.server_line, &config.rebind_domain, Some(&config));
+        let converged = https_dnsmasq_plan(
+            &config.server_line,
+            &config.rebind_domain,
+            DEFAULT_HTTPS_ZONE,
+            Some(&config),
+        );
         assert!(converged.is_empty());
     }
 
     #[test]
+    fn dnsmasq_suffix_derives_from_the_house_guild() {
+        let guild = "11".repeat(32);
+        let label = crate::mesh_label_from_guild_text(Some(&guild));
+        let config = https_dnsmasq_config(label.as_deref(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(config.suffix, "qevsfcwk.mesh.worldtree.network");
+        // No guild file, or a malformed one: no label, so no HTTPS suffix.
+        for absent in [None, Some("not-a-guild")] {
+            let label = crate::mesh_label_from_guild_text(absent);
+            assert_eq!(https_dnsmasq_config(label.as_deref(), None).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn dnsmasq_entries_for_a_house_the_node_left_are_removed() {
+        let old = https_dnsmasq_config(Some("qevsfcwk"), None)
+            .unwrap()
+            .unwrap();
+        let new = https_dnsmasq_config(Some("r54kslfk"), None)
+            .unwrap()
+            .unwrap();
+        let unrelated_servers = "/mesh/127.0.0.1#5335 /qevsfcwk.other.example/127.0.0.1#5335 \
+             /qevsfcwk.mesh.worldtree.network/192.0.2.1 /printer.mesh.worldtree.network/127.0.0.1#5335";
+        let servers = format!("{unrelated_servers} {}", old.server_line);
+        let rebinds = format!("/mesh/ {}", old.rebind_domain);
+
+        // Reassigned to another guild: the old house goes, the new one comes.
+        let plan = https_dnsmasq_plan(&servers, &rebinds, DEFAULT_HTTPS_ZONE, Some(&new));
+        assert_eq!(plan.delete_servers, vec![old.server_line.clone()]);
+        assert_eq!(plan.add_servers, vec![new.server_line.clone()]);
+        assert_eq!(plan.delete_rebind_domains, vec![old.rebind_domain.clone()]);
+        assert_eq!(plan.add_rebind_domains, vec![new.rebind_domain.clone()]);
+
+        // Guild removed: the old house goes and nothing replaces it.
+        let plan = https_dnsmasq_plan(&servers, &rebinds, DEFAULT_HTTPS_ZONE, None);
+        assert_eq!(plan.delete_servers, vec![old.server_line.clone()]);
+        assert_eq!(plan.delete_rebind_domains, vec![old.rebind_domain.clone()]);
+        assert!(plan.add_servers.is_empty() && plan.add_rebind_domains.is_empty());
+
+        // A node that never had a house owns nothing here.
+        assert!(
+            https_dnsmasq_plan(unrelated_servers, "/mesh/", DEFAULT_HTTPS_ZONE, None).is_empty()
+        );
+    }
+
+    #[test]
     fn dnsmasq_duplicate_child_entries_are_collapsed() {
-        let config = https_dnsmasq_config(Some("house"), Some("net.example"))
+        let config = https_dnsmasq_config(Some("qevsfcwk"), Some("net.example"))
             .unwrap()
             .unwrap();
         let plan = https_dnsmasq_plan(
             &format!("{} {}", config.server_line, config.server_line),
             &format!("{} {}", config.rebind_domain, config.rebind_domain),
+            "net.example",
             Some(&config),
         );
         assert_eq!(plan.delete_servers, vec![config.server_line.clone()]);

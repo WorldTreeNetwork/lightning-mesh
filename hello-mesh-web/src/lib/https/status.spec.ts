@@ -5,7 +5,7 @@ import { httpsNameDisplay, httpsStatus } from './status';
 const DAY = 86_400;
 const NOW = 1_800_000_000;
 const name: DirectoryHttpsName = {
-	fqdn: 'n-example.house.mesh.worldtree.network',
+	fqdn: 'abcdefghijklmnop.qevsfcwk.mesh.worldtree.network',
 	not_after: NOW + 10 * DAY,
 	state: 'due'
 };

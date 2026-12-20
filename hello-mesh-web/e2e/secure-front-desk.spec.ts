@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 // The installed front desk on a real HTTPS origin (add-installable-front-desk).
 //
-// The real mjolnir-hello binary terminates TLS for an `n-` test name with a
+// The real mjolnir-hello binary terminates TLS for a key-label test name with a
 // throwaway self-signed certificate. Chromium trusts exactly that key
 // (--ignore-certificate-errors-spki-list), so the page is a genuine secure
 // context with no certificate error, which is what lets a service worker
@@ -23,8 +23,9 @@ import { fileURLToPath } from 'node:url';
 // unreachable" means the process is really gone.
 
 const PORT = Number(process.env.HELLO_TLS_SMOKE_PORT ?? 8790);
-// tls.rs accepts only `n-<16 base32>` names; the rest is arbitrary test data.
-const NAME = 'n-abcdefghijklmnop.frontdesk.test';
+// tls.rs accepts only names whose first label is 16 base32 characters; the
+// rest is arbitrary test data.
+const NAME = 'abcdefghijklmnop.frontdesk.test';
 const ORIGIN = `https://${NAME}:${PORT}`;
 const DAY = 86_400;
 

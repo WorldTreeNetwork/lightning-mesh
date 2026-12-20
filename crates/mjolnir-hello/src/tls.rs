@@ -26,13 +26,9 @@ impl Origin {
     fn new(name: &str, port: u16) -> Result<Self, TlsError> {
         let name = name.to_ascii_lowercase();
         let labels: Vec<_> = name.split('.').collect();
-        let owner = labels[0].strip_prefix("n-").unwrap_or("");
         if name.len() > 253
             || labels.len() < 3
-            || owner.len() != 16
-            || !owner
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+            || !mjolnir_mesh::is_https_key_label(labels[0])
             || labels.iter().any(|label| {
                 label.is_empty()
                     || label.len() > 63
@@ -45,7 +41,7 @@ impl Origin {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "--tls-name must be one n-<80-bit label> DNS origin",
+                "--tls-name must be one <16-character key label>.<mesh-label>.<zone> DNS origin",
             )
             .into());
         }
@@ -181,7 +177,7 @@ mod tests {
     use clap::Parser;
     use tiny_http::Header;
 
-    const NAME: &str = "n-abcdefghijklmnop.home.mesh.worldtree.network";
+    const NAME: &str = "abcdefghijklmnop.qevsfcwk.mesh.worldtree.network";
 
     #[test]
     fn tls_origin_optional_flags_and_default_paths() {
@@ -235,7 +231,8 @@ mod tests {
         assert!(origin.allows(&[host(&NAME.to_ascii_uppercase())]));
         for foreign in [
             "hello.mesh",
-            "a-abcdefghijklmnop.home.mesh.worldtree.network",
+            "bcdefghijklmnopq.qevsfcwk.mesh.worldtree.network",
+            "abcdefghijklmnop.r54kslfk.mesh.worldtree.network",
             "evil.example",
             "",
             &format!("{NAME}.evil.example"),
@@ -256,13 +253,16 @@ mod tests {
     }
 
     #[test]
-    fn tls_origin_requires_a_router_name() {
+    fn tls_origin_requires_a_key_label_name() {
         for name in [
             "hello.mesh",
-            "*.home.mesh.worldtree.network",
-            "a-abcdefghijklmnop.home.mesh.worldtree.network",
-            "n-short.home.example",
-            "n-0123456789abcdef.home.example",
+            "*.qevsfcwk.mesh.worldtree.network",
+            "qevsfcwk.mesh.worldtree.network",
+            "n-abcdefghijklmnop.qevsfcwk.mesh.worldtree.network",
+            "a-abcdefghijklmnop.qevsfcwk.mesh.worldtree.network",
+            "short.home.example",
+            "0123456789abcdef.home.example",
+            "abcdefghijklmnop.example",
         ] {
             assert!(Origin::new(name, 443).is_err(), "{name}");
         }
@@ -435,8 +435,11 @@ mod tests {
         let root = dir.path();
         let owner = ed25519_dalek::SigningKey::from_bytes(&[0x3c; 32]);
         let name = format!(
-            "n-{}.house.mesh.example.net",
-            mjolnir_mesh::https_label(&owner.verifying_key().to_bytes())
+            "{}.qevsfcwk.mesh.example.net",
+            mjolnir_mesh::https_label(
+                mjolnir_mesh::HttpsLabelKind::Node,
+                &owner.verifying_key().to_bytes()
+            )
         );
         fs::write(
             root.join("node.secret"),
@@ -545,7 +548,7 @@ mod tests {
             .with_no_client_auth();
         let mut wrong = rustls::ClientConnection::new(
             Arc::new(client),
-            ServerName::try_from("n-aaaaaaaaaaaaaaaa.house.mesh.example.net").unwrap(),
+            ServerName::try_from("aaaaaaaaaaaaaaaa.qevsfcwk.mesh.example.net").unwrap(),
         )
         .unwrap();
         let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
