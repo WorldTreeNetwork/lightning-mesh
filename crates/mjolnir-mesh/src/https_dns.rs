@@ -30,17 +30,31 @@ pub trait ChallengeTxtWriter {
     type Error: Display;
 
     fn write_txt(&mut self, record: &ChallengeTxtRecord) -> Result<(), Self::Error>;
+
+    /// Withdraw a record this writer published, once the CA has checked it.
+    /// The default keeps it: a provider that cannot delete is still usable,
+    /// and a stale challenge digest authorizes nothing by itself.
+    fn remove_txt(&mut self, _record: &ChallengeTxtRecord) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// A publication journal for tests and embedding; performs no network I/O.
 #[derive(Debug, Default)]
 pub struct InMemoryTxtWriter {
     records: Vec<ChallengeTxtRecord>,
+    removed: Vec<ChallengeTxtRecord>,
 }
 
 impl InMemoryTxtWriter {
+    /// Every record ever published, including ones since withdrawn.
     pub fn records(&self) -> &[ChallengeTxtRecord] {
         &self.records
+    }
+
+    /// Every record withdrawn, in order.
+    pub fn removed(&self) -> &[ChallengeTxtRecord] {
+        &self.removed
     }
 }
 
@@ -49,6 +63,11 @@ impl ChallengeTxtWriter for InMemoryTxtWriter {
 
     fn write_txt(&mut self, record: &ChallengeTxtRecord) -> Result<(), Self::Error> {
         self.records.push(record.clone());
+        Ok(())
+    }
+
+    fn remove_txt(&mut self, record: &ChallengeTxtRecord) -> Result<(), Self::Error> {
+        self.removed.push(record.clone());
         Ok(())
     }
 }
@@ -65,6 +84,8 @@ pub enum DnsChallengeError {
     ChallengeNameTooLong,
     #[error("TXT publication failed: {0}")]
     Writer(String),
+    #[error("refusing to withdraw a record this gate did not publish")]
+    NotPublished,
 }
 
 /// One entry per submission, including refusals and publication failures.
@@ -180,6 +201,22 @@ impl<W: ChallengeTxtWriter> DnsChallengeGate<W> {
             outcome: outcome.clone(),
         });
         outcome
+    }
+
+    /// Withdraw a challenge record after the CA has validated or refused it.
+    /// Only a record this gate itself published can be withdrawn, so the gate
+    /// stays unable to touch any other name in the zone.
+    pub fn retract(&mut self, record: &ChallengeTxtRecord) -> Result<(), DnsChallengeError> {
+        if !self
+            .decisions
+            .iter()
+            .any(|decision| decision.outcome.as_ref() == Ok(record))
+        {
+            return Err(DnsChallengeError::NotPublished);
+        }
+        self.writer
+            .remove_txt(record)
+            .map_err(|error| DnsChallengeError::Writer(error.to_string()))
     }
 
     pub fn zone(&self) -> &str {
@@ -495,5 +532,35 @@ mod tests {
         );
         assert_eq!(gate.writer().0, 1);
         assert_eq!(gate.decisions().len(), 2);
+    }
+
+    #[test]
+    fn https_dns_retracts_only_records_this_gate_published() {
+        let mut gate = gate("mesh.worldtree.network");
+        let foreign = ChallengeTxtRecord {
+            name: "_acme-challenge.www.worldtree.network".to_owned(),
+            value: "A".repeat(43),
+        };
+        assert_eq!(gate.retract(&foreign), Err(DnsChallengeError::NotPublished));
+        let auth = authorization("mesh.worldtree.network", 'n');
+        let record = gate
+            .submit(
+                &signed(&auth),
+                &CSR,
+                NOW,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+            )
+            .unwrap();
+        // Same name, different digest: still not this gate's record.
+        let altered = ChallengeTxtRecord {
+            value: "B".repeat(43),
+            ..record.clone()
+        };
+        assert_eq!(gate.retract(&altered), Err(DnsChallengeError::NotPublished));
+        assert!(gate.writer().removed().is_empty());
+        gate.retract(&record).unwrap();
+        assert_eq!(gate.writer().removed(), std::slice::from_ref(&record));
+        assert_eq!(gate.writer().records(), std::slice::from_ref(&record));
     }
 }

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 World Tree Network Foundation and the Lightning Mesh contributors
+// Lightning Mesh is dual-licensed (AGPL-3.0-or-later or commercial); see LICENSE
+// and COMMERCIAL-LICENSE.md at the repository root.
+
+//! The network half of HTTPS issuance (openspec change `add-https-aliases`).
+//!
+//! `mjolnir-mesh` defines the socket-free seams and the owner-authorization
+//! rules. This crate supplies what touches a network or a disk:
+//!
+//! - [`directory`]: RFC 8555 over HTTPS, the [`DirectoryTransport`] for any
+//!   issuer whose directory URL is configured.
+//! - [`jws`]: the ACME account key and external account binding.
+//! - [`cert`]: the host-local TLS key, its CSR, and certificate fields.
+//! - [`install`]: atomic replacement of the listener's key and chain.
+//! - [`challtestsrv`]: the TXT writer for a local Pebble test run.
+//!
+//! Names are always an input here. Nothing in this crate constructs or
+//! interprets the shape of an HTTPS hostname.
+//!
+//! [`DirectoryTransport`]: mjolnir_mesh::https_acme::DirectoryTransport
+
+pub mod cert;
+pub mod challtestsrv;
+mod der;
+pub mod directory;
+pub mod install;
+pub mod jws;

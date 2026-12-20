@@ -9,7 +9,7 @@
 //! host, which signs an issuance envelope and sends back a [`CourierPayload`].
 //! The gateway completes that same order, publishing only through the DNS gate.
 //! Account JWS, directory discovery, HTTP and Retry-After pacing belong to the
-//! injected transport. Host TLS key generation/storage and certificate
+//! injected transport (the network one is `mjolnir-acme`). Host TLS key generation/storage and certificate
 //! validation/installation belong to the host; neither private key is relayed.
 
 use std::{collections::BTreeSet, fmt::Display};
@@ -110,7 +110,8 @@ pub struct AcmeAuthorization {
 /// Semantic ACME directory transport. Implementations authenticate operations
 /// with the account returned by `account`, preserve server statuses, and honor
 /// Retry-After before subsequent polls. `finalize` encodes the supplied DER CSR
-/// as the ACME base64url `csr` field. There is no default network implementation.
+/// as the ACME base64url `csr` field. The network implementation lives in the
+/// `mjolnir-acme` crate, keeping this library free of sockets and TLS.
 pub trait DirectoryTransport {
     type Error: Display;
 
@@ -332,17 +333,24 @@ impl<T: DirectoryTransport> AcmeClient<T> {
         }
         // This is the sole TXT publication path. Do not notify ACME on refusal
         // or writer failure, and never publish directly through the writer.
-        gate.submit(
+        let record = gate.submit(
             &payload.issuance_envelope,
             &spki_hash,
             now,
             seen_nonces,
             retained_owner_pubkeys,
         )?;
-        self.transport
+        let validated = self
+            .transport
             .challenge_ready(&prepared.challenge.url)
-            .map_err(transport_error)?;
-        self.await_authorization(&prepared)?;
+            .map_err(transport_error)
+            .and_then(|()| self.await_authorization(&prepared));
+        // Validated or refused, the CA is done with the record. Withdrawing
+        // it is tidiness, not safety: failing to must not fail the order.
+        if let Err(error) = gate.retract(&record) {
+            tracing::warn!(%error, name = %record.name, "could not withdraw DNS-01 TXT record");
+        }
+        validated?;
         self.await_order(&prepared.order, false)?;
         self.transport
             .finalize(&prepared.order.finalize_url, &payload.csr_der)
@@ -565,6 +573,20 @@ impl RenewalInfo {
         })
     }
 
+    /// True once the suggested window has opened, including after it closed.
+    /// A caller that renews on its own earlier schedule uses this to notice an
+    /// issuer asking for renewal now, for example ahead of a revocation.
+    pub fn has_started(&self, now: u64) -> bool {
+        let Ok(seconds) = i64::try_from(now) else {
+            return true;
+        };
+        self.start
+            <= Timestamp {
+                seconds,
+                fraction: String::new(),
+            }
+    }
+
     /// True for Unix seconds in [start, end). This reports window membership;
     /// choosing a randomized renewal instant and scheduling belong to the host.
     pub fn contains(&self, now: u64) -> bool {
@@ -775,6 +797,7 @@ mod tests {
         events: Events,
         fail: bool,
         records: Vec<ChallengeTxtRecord>,
+        removed: Vec<ChallengeTxtRecord>,
     }
 
     impl ChallengeTxtWriter for JournalWriter {
@@ -786,6 +809,12 @@ mod tests {
                 return Err("scripted TXT failure");
             }
             self.records.push(record.clone());
+            Ok(())
+        }
+
+        fn remove_txt(&mut self, record: &ChallengeTxtRecord) -> Result<(), Self::Error> {
+            self.events.borrow_mut().push("txt-removed");
+            self.removed.push(record.clone());
             Ok(())
         }
     }
@@ -959,6 +988,7 @@ mod tests {
                 events: client.transport.events.clone(),
                 fail: false,
                 records: vec![],
+                removed: vec![],
             };
             let mut gate = DnsChallengeGate::new("mesh.worldtree.network", writer).unwrap();
             // Serialize through the host/gateway boundary, then return only cert bytes.
@@ -978,6 +1008,10 @@ mod tests {
                 events.iter().position(|e| *e == "finalize").unwrap()
                     > events.iter().position(|e| *e == "ready").unwrap()
             );
+            // The record is withdrawn once the CA validated it, before finalize.
+            let at = |event: &str| events.iter().position(|e| *e == event).unwrap();
+            assert!(at("ready") < at("txt-removed") && at("txt-removed") < at("finalize"));
+            assert_eq!(gate.writer().removed, gate.writer().records);
             assert_eq!(gate.writer().records.len(), 1);
             assert_eq!(
                 gate.writer().records[0].name,
@@ -1097,6 +1131,7 @@ mod tests {
                 events: client.transport.events.clone(),
                 fail: case == "writer",
                 records: vec![],
+                removed: vec![],
             };
             let zone = if case == "zone" {
                 "different.example"
@@ -1182,6 +1217,8 @@ mod tests {
             );
             assert!(client.transport.steps.is_empty());
             assert_eq!(gate.writer().records().len(), 1);
+            // A refused or abandoned validation still withdraws the record.
+            assert_eq!(gate.writer().removed(), gate.writer().records());
             assert!(!client.transport.events.borrow().contains(&"finalize"));
         }
     }
@@ -1325,6 +1362,13 @@ mod tests {
         assert!(info.contains(1_735_876_799));
         assert!(!info.contains(1_735_876_800));
         assert!(!info.contains(u64::MAX));
+        assert!(!info.has_started(1_735_790_399));
+        assert!(info.has_started(1_735_790_400));
+        assert!(
+            info.has_started(1_735_876_800),
+            "still due after the window closed"
+        );
+        assert!(info.has_started(u64::MAX));
         assert_eq!(
             renewal("2025-01-02T05:00:00+01:00", "2025-01-02T23:00:00-05:00").unwrap(),
             info
