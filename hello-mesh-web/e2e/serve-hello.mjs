@@ -49,6 +49,14 @@ writeFileSync(
 				txt: { app: 'v1', path: '/app' }
 			},
 			{ name: 'library', ip: '10.42.12.5', port: 8080, protocol: 'http' }
+		],
+		// This router's installed certificate: the trusted-entry card offers it.
+		https_names: [
+			{
+				fqdn: 'n-abcdefghijklmnop.frontdesk.test',
+				not_after: Math.floor(Date.now() / 1000) + 30 * 86400,
+				state: 'ok'
+			}
 		]
 	})
 );

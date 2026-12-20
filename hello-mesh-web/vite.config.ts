@@ -19,6 +19,9 @@ export default defineConfig({
 			// the Rust server (mjolnir-hello) embeds via rust-embed. SPA fallback so
 			// client-rendered routes (directory, identity) work — they fetch /api/* live.
 			adapter: adapter({ fallback: 'index.html', precompress: false, strict: false }),
+			// src/service-worker.ts is registered by $lib/front-desk/store only in
+			// a secure context; plain http://hello.mesh never registers it.
+			serviceWorker: { register: false },
 			preprocess: [mdsvex({ extensions: ['.svx', '.md'] })],
 			extensions: ['.svelte', '.svx', '.md']
 		})

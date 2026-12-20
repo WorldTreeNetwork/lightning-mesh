@@ -80,3 +80,40 @@ test('hello.mesh works over an insecure origin, without crypto.subtle', async ({
 
 	expect(failures, `page failures after identity:\n${failures.join('\n')}`).toEqual([]);
 });
+
+test('plain HTTP: no service worker, no cookies, trusted entry to the HTTPS front desk', async ({
+	page,
+	context
+}) => {
+	const failures = trackPageFailures(page);
+	await page.goto('/');
+
+	const sw = await page.evaluate(async () => ({
+		secure: window.isSecureContext,
+		available: 'serviceWorker' in navigator,
+		registrations:
+			'serviceWorker' in navigator ? (await navigator.serviceWorker.getRegistrations()).length : 0
+	}));
+	expect(sw).toEqual({ secure: false, available: false, registrations: 0 });
+
+	const entry = page.getByTestId('trusted-entry');
+	await expect(entry).toBeVisible();
+	const url = 'https://n-abcdefghijklmnop.frontdesk.test/';
+	await expect(entry.getByRole('link', { name: url })).toHaveAttribute('href', url);
+	await expect(page.getByTestId('trusted-entry-qr')).toHaveAttribute(
+		'aria-label',
+		`QR code for ${url}`
+	);
+	await expect(entry).toContainText('printed or shown by whoever runs this mesh');
+	// The secure-only card never shows here.
+	await expect(page.getByTestId('front-desk')).toHaveCount(0);
+
+	// In-page fetch: the browser resolves hello.mesh, Node's request client does not.
+	const manifest = await page.evaluate(async () => {
+		const res = await fetch('/manifest.webmanifest');
+		return { type: res.headers.get('content-type'), startUrl: (await res.json()).start_url };
+	});
+	expect(manifest).toEqual({ type: 'application/manifest+json', startUrl: '/' });
+	expect(await context.cookies()).toEqual([]);
+	expect(failures).toEqual([]);
+});

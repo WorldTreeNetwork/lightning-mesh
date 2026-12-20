@@ -14,6 +14,7 @@
 	import RoutersPanel from '$lib/components/RoutersPanel.svelte';
 	import AppsPanel from '$lib/components/AppsPanel.svelte';
 	import ServicesPanel from '$lib/components/ServicesPanel.svelte';
+	import FrontDesk from '$lib/front-desk/FrontDesk.svelte';
 	import { directoryStore, startDirectoryPolling } from '$lib/directory/store.svelte';
 	import { startIdentity } from '$lib/identity/store.svelte';
 	import { isMiniApp } from '$lib/miniapp/contract';
@@ -35,6 +36,10 @@
 
 <main class="mx-auto flex max-w-2xl flex-col gap-6 p-6">
 	<HeroStrip />
+
+	{#if !framed}
+		<FrontDesk {httpsNames} loaded={directoryStore.loaded} />
+	{/if}
 
 	{#if !framed}
 		<WelcomeInvitation />
