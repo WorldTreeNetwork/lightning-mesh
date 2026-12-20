@@ -308,7 +308,8 @@ fn content_type_for(path: &str) -> &'static str {
         Some("html") => "text/html; charset=utf-8",
         Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
-        Some("json") | Some("map") | Some("webmanifest") => "application/json",
+        Some("json") | Some("map") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
         Some("webp") => "image/webp",
@@ -319,6 +320,15 @@ fn content_type_for(path: &str) -> &'static str {
         Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
+}
+
+/// `Cache-Control` for a request path, when it must not be reused unchecked.
+/// The service worker script and the manifest decide what an installed front
+/// desk runs, so the browser revalidates them on every fetch
+/// (add-installable-front-desk). Everything else keeps today's behaviour.
+pub fn cache_control_for(path: &str) -> Option<&'static str> {
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    (path == "/service-worker.js" || path.ends_with(".webmanifest")).then_some("no-cache")
 }
 
 /// `GET /api/health` — liveness for the deploy health-gate.
@@ -1238,6 +1248,31 @@ mod tests {
         assert_eq!(content_type_for("favicon.svg"), "image/svg+xml");
         assert_eq!(content_type_for("index.html"), "text/html; charset=utf-8");
         assert_eq!(content_type_for("robots.txt"), "text/plain; charset=utf-8");
+        assert_eq!(
+            content_type_for("manifest.webmanifest"),
+            "application/manifest+json"
+        );
+        assert_eq!(
+            content_type_for("service-worker.js"),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(content_type_for("icons/icon-192.png"), "image/png");
+    }
+
+    #[test]
+    fn front_desk_worker_and_manifest_are_revalidated() {
+        assert_eq!(cache_control_for("/service-worker.js"), Some("no-cache"));
+        assert_eq!(
+            cache_control_for("/service-worker.js?v=1"),
+            Some("no-cache")
+        );
+        assert_eq!(cache_control_for("/manifest.webmanifest"), Some("no-cache"));
+        assert_eq!(cache_control_for("/"), None);
+        assert_eq!(
+            cache_control_for("/_app/immutable/entry/start.abc.js"),
+            None
+        );
+        assert_eq!(cache_control_for("/api/directory"), None);
     }
 
     #[test]

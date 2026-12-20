@@ -143,6 +143,13 @@ fn handle_request(
         response.add_header(csp);
     }
 
+    // The front desk's service worker and manifest are always revalidated.
+    if let Some(value) = routes::cache_control_for(&url) {
+        let cache = Header::from_bytes(&b"Cache-Control"[..], value.as_bytes())
+            .expect("valid Cache-Control header");
+        response.add_header(cache);
+    }
+
     if let Err(err) = request.respond(response) {
         tracing::warn!(%err, "failed to respond to request");
     }
