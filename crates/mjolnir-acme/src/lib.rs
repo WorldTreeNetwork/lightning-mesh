@@ -13,6 +13,8 @@
 //! - [`jws`]: the ACME account key and external account binding.
 //! - [`cert`]: the host-local TLS key, its CSR, and certificate fields.
 //! - [`install`]: atomic replacement of the listener's key and chain.
+//! - [`renew`]: the renewal policy (aggressive by default, inside issuer limits).
+//! - [`node`]: one machine from no certificate to an installed, renewed one.
 //! - [`cloudflare`]: the DNS-01 TXT writer for zones hosted on Cloudflare.
 //! - [`challtestsrv`]: the TXT writer for a local Pebble test run.
 //!
@@ -28,3 +30,5 @@ mod der;
 pub mod directory;
 pub mod install;
 pub mod jws;
+pub mod node;
+pub mod renew;

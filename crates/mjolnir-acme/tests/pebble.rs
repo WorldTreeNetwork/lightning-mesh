@@ -152,3 +152,99 @@ fn pebble_issues_and_renews_with_no_manual_step() {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+/// The whole node path: no certificate on disk, then an installed key and
+/// chain plus the status record, then a renewal a simulated week later.
+#[test]
+#[ignore = "needs a local Pebble; run crates/mjolnir-acme/pebble/run.sh"]
+fn pebble_node_goes_from_no_certificate_to_installed_then_renews_after_the_floor() {
+    use mjolnir_acme::{
+        install::{TlsPaths, installed},
+        node::{Node, Outcome},
+        renew::{Hold, RENEW_FLOOR_SECS, Reason},
+    };
+    use mjolnir_mesh::https_status::{HttpsState, load_https_names};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let owner = SigningKey::from_bytes(&[0x6b; 32]);
+    let fqdn = format!(
+        "n-{}.house.{ZONE}",
+        https_label(&owner.verifying_key().to_bytes())
+    );
+    fs::write(
+        root.join("node.secret"),
+        format!("{}\n", hex(&owner.to_bytes())),
+    )
+    .unwrap();
+    let mut config = serde_json::json!({
+        "fqdn": fqdn,
+        "zone": ZONE,
+        "directory_url": variable("PEBBLE_DIRECTORY_URL"),
+        "owner_key_file": root.join("node.secret"),
+        "dns": {"provider": "challtestsrv", "management_url": variable("PEBBLE_CHALLTESTSRV_URL")},
+        "extra_roots_file": variable("PEBBLE_ROOT_PEM"),
+        "account_key_file": root.join("https/acme-account.p8"),
+        "tls_cert": root.join("hello.crt"),
+        "tls_key": root.join("hello.key"),
+        "state_file": root.join("https/state.json"),
+        "status_file": root.join("var/run/mjolnir/https-names.json"),
+    });
+    if let Ok(key_id) = env::var("PEBBLE_EAB_KID") {
+        fs::write(root.join("eab.key"), variable("PEBBLE_EAB_KEY")).unwrap();
+        config["external_account_binding"] =
+            serde_json::json!({"key_id": key_id, "hmac_key_file": root.join("eab.key")});
+    }
+    fs::write(root.join("https.json"), config.to_string()).unwrap();
+    let mut node = Node::load(&root.join("https.json")).unwrap();
+    let paths = TlsPaths {
+        cert: root.join("hello.crt"),
+        key: root.join("hello.key"),
+    };
+    assert!(installed(&paths, &fqdn).is_none());
+
+    let start = now();
+    let outcome = node.run_once(start);
+    let Outcome::Issued { reason, not_after } = outcome else {
+        panic!("first pass did not issue: {outcome:?}");
+    };
+    assert_eq!(reason, Reason::NoCertificate);
+    let first = installed(&paths, &fqdn).expect("key and chain installed as a matching pair");
+    assert_eq!(first.not_after, not_after);
+    let names = load_https_names(root, start);
+    assert_eq!(names.len(), 1);
+    assert_eq!(
+        (names[0].fqdn.as_str(), names[0].state),
+        (fqdn.as_str(), HttpsState::Ok)
+    );
+    assert_eq!(names[0].not_after, not_after);
+    println!(
+        "pebble node: no certificate -> installed {fqdn}, {} days of validity, status ok",
+        (not_after - start) / 86_400
+    );
+
+    // The next pass leaves a fresh certificate alone.
+    let due = first.not_before + RENEW_FLOOR_SECS;
+    assert_eq!(
+        node.run_once(start + 60),
+        Outcome::Waiting {
+            until: due,
+            hold: Hold::Fresh
+        }
+    );
+
+    // A week on (simulated clock), it renews with most of its life left.
+    let later = due;
+    let outcome = node.run_once(later);
+    let Outcome::Issued { reason, .. } = outcome else {
+        panic!("renewal pass did not issue: {outcome:?}");
+    };
+    assert_eq!(reason, Reason::OlderThanFloor);
+    let second = installed(&paths, &fqdn).unwrap();
+    assert_ne!(second.serial, first.serial);
+    assert_ne!(second.spki_der, first.spki_der);
+    println!(
+        "pebble node: renewed at age 7 days with {} days left on the old certificate",
+        (first.not_after - later) / 86_400
+    );
+}

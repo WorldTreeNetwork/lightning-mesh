@@ -29,11 +29,14 @@ pub enum InstallError {
     WrongKey,
     #[error("issued certificate does not name {0}")]
     WrongName(String),
-    #[error("issued certificate is not valid now")]
+    #[error("issued certificate is expired or dated implausibly far ahead")]
     NotValidNow,
     #[error("certificate install failed: {0}")]
     Io(#[from] io::Error),
 }
+
+/// Tolerated disagreement between this host's clock and the issuer's.
+const CLOCK_SKEW_SECS: u64 = 86_400;
 
 /// Where the listener reads its PEM chain and PKCS#8 key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +100,7 @@ pub fn write_public(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Check that the chain's leaf is this host's certificate: its key, its name,
-/// valid at `now` (Unix seconds).
+/// unexpired at `now` (Unix seconds) and not dated implausibly far ahead.
 pub fn check_chain(
     chain_pem: &[u8],
     key: &HostKey,
@@ -111,7 +114,11 @@ pub fn check_chain(
     if !leaf.covers(fqdn) {
         return Err(InstallError::WrongName(fqdn.to_owned()));
     }
-    if now < leaf.not_before || now >= leaf.not_after {
+    // The issuer's clock, not this host's, stamps notBefore. An issuer that
+    // does not backdate hands out a certificate that starts a few seconds
+    // after the order began, and a router's clock may run behind. Allow a
+    // day of skew; refuse only what is expired or wildly in the future.
+    if now >= leaf.not_after || leaf.not_before > now.saturating_add(CLOCK_SKEW_SECS) {
         return Err(InstallError::NotValidNow);
     }
     Ok(leaf)
@@ -160,7 +167,7 @@ pub fn installed(paths: &TlsPaths, fqdn: &str) -> Option<CertInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cert::{pem, tests::self_signed};
+    use crate::cert::{fixtures::self_signed, pem};
 
     const NAME: &str = "host.example.net";
     // 2025-01-02T04:00:00Z, inside the fixture certificate's validity.
@@ -227,7 +234,10 @@ mod tests {
             install(&paths, &chain(&key, "evil.example"), &key, NAME, NOW),
             Err(InstallError::WrongName(_))
         ));
-        for now in [0, 1_735_790_400 + 90 * 86_400] {
+        // Long before notBefore, and at notAfter. A few seconds before
+        // notBefore is ordinary clock skew and is accepted.
+        check_chain(&chain(&key, NAME), &key, NAME, 1_735_790_400 - 30).unwrap();
+        for now in [0, 1_735_790_400 - 2 * 86_400, 1_735_790_400 + 90 * 86_400] {
             assert!(matches!(
                 install(&paths, &chain(&key, NAME), &key, NAME, now),
                 Err(InstallError::NotValidNow)

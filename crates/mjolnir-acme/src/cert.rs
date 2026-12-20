@@ -296,24 +296,15 @@ fn time(input: &mut &[u8]) -> Option<u64> {
     u64::try_from(days * 86_400 + hour * 3600 + minute * 60 + second).ok()
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
-    use mjolnir_mesh::https_acme::csr_spki_sha256;
-    use ring::{
-        digest,
-        signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey},
-    };
-
+/// Certificates for tests, here and in crates that serve what this one
+/// installs. Compiled only for tests or with the `test-fixtures` feature.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixtures {
     use super::*;
 
     /// A self-signed leaf for `fqdn` over `key`: the shape of a real
     /// certificate, so the installer and policy can be tested offline.
-    pub(crate) fn self_signed(
-        key: &HostKey,
-        fqdn: &str,
-        not_before: &str,
-        not_after: &str,
-    ) -> Vec<u8> {
+    pub fn self_signed(key: &HostKey, fqdn: &str, not_before: &str, not_after: &str) -> Vec<u8> {
         let algorithm = tlv(der::SEQUENCE, &tlv(der::OID, OID_ECDSA_SHA256));
         let extension = |oid: &[u8], value: &[u8]| {
             tlv(
@@ -359,6 +350,25 @@ pub(crate) mod tests {
             ]),
         )
     }
+
+    /// The same leaf as a one-certificate PEM chain.
+    pub fn self_signed_pem(key: &HostKey, fqdn: &str, not_before: &str, not_after: &str) -> String {
+        pem(
+            "CERTIFICATE",
+            &self_signed(key, fqdn, not_before, not_after),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mjolnir_mesh::https_acme::csr_spki_sha256;
+    use ring::{
+        digest,
+        signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey},
+    };
+
+    use super::{fixtures::self_signed, *};
 
     #[test]
     fn cert_csr_is_accepted_by_the_issuance_spki_parser_and_self_verifies() {
