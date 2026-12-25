@@ -20,7 +20,7 @@ OUT_DIR="${REPO_ROOT}/deploy/sim"
 OUT_IMG="${OUT_DIR}/openwrt-x86-64-generic-ext4-combined-efi.img.gz"
 
 # wpad-mesh replaces default wpad-basic. hwsim + babel + tun for the lab.
-PACKAGES="${OPENWRT_PACKAGES:-babeld kmod-tun wpad-mesh-mbedtls -wpad-basic-mbedtls kmod-mac80211-hwsim}"
+PACKAGES="${OPENWRT_PACKAGES:-babeld kmod-tun kmod-nft-socket wpad-mesh-mbedtls -wpad-basic-mbedtls kmod-mac80211-hwsim}"
 
 mkdir -p "${IB_ROOT}" "${FILES}/etc/mjolnir"
 [ -f "${FILES}/etc/mjolnir/sim-guest" ] || echo sim-lab > "${FILES}/etc/mjolnir/sim-guest"

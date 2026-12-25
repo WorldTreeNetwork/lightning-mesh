@@ -53,4 +53,13 @@ ROUTE='default dev br-mesh onlink
 10.42.166.0/24 via 10.254.166.226 dev br-mesh onlink'
 expect one "$(health_candidates | sort | tr '\n' ' ')" "10.42.166.1 10.42.62.1 "
 
+PROC_NET=$(mktemp -d)
+trap 'rm -rf "$FN" "$PROC_NET"' EXIT
+H='  sl  local_address                         remote_address                        st'
+printf '%s\n 1: 000053FD:1A28 0:0000 07\n' "$H" >"$PROC_NET/udp6"
+printf '%s\n 1: 00000000:0035 00000000:C249 07\n' "$H" >"$PROC_NET/udp"
+expect endpoint-closed "$(meshd_endpoint_open && echo open || echo closed)" closed
+printf ' 2: 13620FD5000097470541F2046955FD85:C249 0:0000 07\n' >>"$PROC_NET/udp6"
+expect endpoint-open "$(meshd_endpoint_open && echo open || echo closed)" open
+
 exit "$fail"

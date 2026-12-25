@@ -88,6 +88,9 @@ deploy/openwrt/update-fleet.sh   # sequential health-gated rollout over the
                                  # default fleet-nodes.conf)
                                  # (leaf-first, wired jump node last; halts on failure;
                                  # unchanged binaries are not restarted)
+deploy/openwrt/join-wifi.sh root@<node> 'SSID'  # one node joins an existing Wi-Fi
+                                 # and feeds the mesh; restores itself on failure
+                                 # (README "Internet from an existing Wi-Fi")
 ```
 
 Facts that have bitten before:

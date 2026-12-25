@@ -292,8 +292,8 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 			pending) pending=$((pending + 1)) ;;
 		esac
 	done <"$got"
+	# The live file may have no pending line. `only|-|-|` below covers that kind.
 	[ "$members" -ge 1 ]
-	[ "$pending" -ge 1 ]
 	tmp="$(mktemp)"
 	trap 'rm -f "$tmp"' EXIT
 	printf 'only|-|-|model|note\n' >"$tmp"

@@ -46,6 +46,18 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+  shell:
+    name: deploy script tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Health gate
+        run: sh deploy/openwrt/provision/health-gate.test.sh
+      - name: Join Wi-Fi
+        run: sh deploy/openwrt/provision/join-wifi.test.sh
+      - name: Fleet file
+        run: bash deploy/openwrt/fleet-file.sh
+
   web:
     name: hello.mesh frontend
     runs-on: ubuntu-latest

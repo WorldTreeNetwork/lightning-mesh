@@ -2,6 +2,9 @@
 
 Append-only. One line per hard-won fact. Dated, with a file reference.
 
+- 2026-12-25 — The Edge relay default (`02ea890`) made meshd's nft `socket cgroupv2` guard run on every node, and it needs `kmod-nft-socket`. Without it meshd stays up and babel still routes, but UDP 49737 never opens: no gossip, no gateway. The nft error only says `No such file or directory`. The apply gate passed because it looked at pings and stations. (`deploy/openwrt/files/usr/sbin/mjolnir-apply`, `crates/mjolnir-mesh/src/bin/meshd/transport.rs`, tr3000, wr3000s-bench)
+- 2026-12-25 — `iwinfo radio0 scan` hears nothing when that radio has only a station. `ubus call iwinfo scan '{"device":"radio0"}'` works in every mode. (`deploy/openwrt/join-wifi.node.sh`)
+- 2026-12-25 — tr3000 on `SpectrumSetup-01` (2.4 GHz station, 5 GHz mesh) and wr3000s-bench recovered client internet about 66 s after both rebooted together. (`deploy/openwrt/join-wifi.sh`)
 - 2026-11-08 — `mjolnir-apply` `RUN_WIRELESS=1` must export `RADIOSET_FUNCTIONS` from `mjolnir.radioset.function` before `setup-wireless.sh`. A live STA without that table is refused before the z3th last-wins template; missing the export clobbers or FATAL-refuses an owned station. (`deploy/openwrt/files/usr/sbin/mjolnir-apply`, `openspec/specs/radio-sets/spec.md`)
 - 2026-11-07 — OpenWrt One bench node `openwrt-one` is `10.42.58.1`, node id `4298275cb60f39582d8c41187494ee01171379184db10f9ebc4885b15e4fbced`, group bench. Mesh ESTAB to tr3000 (`82:af:ca:98:fb:10`). First health after enroll can miss UDP 49737; a second `--check` a few seconds later is bound. (`deploy/openwrt/fleet-nodes.conf`)
 - 2026-11-07 — macOS `/bin/bash` is 3.2: `local -A` and `find -printf` fail in `install-node.sh` prune/trim. The laptop has no `ip`; provision follow-the-claim uses `route`/`ifconfig`/`arp` and `ipconfig set IFACE DHCP` on the cable NIC only. (`deploy/openwrt/install-node.sh`, `deploy/openwrt/provision/lib.sh`)

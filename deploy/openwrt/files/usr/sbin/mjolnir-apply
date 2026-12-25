@@ -268,6 +268,14 @@ health_candidates() {
 		printf '%s\n' "$gw"
 	done
 }
+
+# meshd's iroh socket, UDP 49737 (0xC249). While the relay guard fails, meshd
+# runs and babel still routes, but this socket never opens: no gossip and no
+# gateway (cnek). Pings and mesh stations cannot see that.
+meshd_endpoint_open() {
+	cat "${PROC_NET:-/proc/net}/udp6" "${PROC_NET:-/proc/net}/udp" 2>/dev/null \
+		| awk '$2 ~ /:C249$/ { found = 1 } END { exit !found }'
+}
 # /health-gate-fn
 
 any_target_pings() {
@@ -288,6 +296,8 @@ if [ "$MESHD_WAS_RUNNING" = 1 ]; then
 	OWN_OVERLAY=$(ip -4 -o addr show dev "$BACKHAUL_IFACE" 2>/dev/null | sed -n 's/.* inet \(10\.254\.[0-9.]*\)\/.*/\1/p' | head -1)
 fi
 PEERS_BEFORE=$(mesh_station_count)
+ENDPOINT_BEFORE=0
+[ "$MESHD_WAS_RUNNING" = 1 ] && meshd_endpoint_open && ENDPOINT_BEFORE=1
 HEALTH_TARGETS=""
 for c in $(health_candidates); do
 	[ "$(echo "$HEALTH_TARGETS" | wc -w)" -ge 3 ] && break
@@ -296,7 +306,7 @@ done
 WPAD_PREV=none
 pm_installed wpad-basic-mbedtls && WPAD_PREV=wpad-basic-mbedtls
 pm_installed wpad-mesh-mbedtls  && WPAD_PREV=wpad-mesh-mbedtls
-log "pre-apply: meshd_running=$MESHD_WAS_RUNNING backhaul=$BACKHAUL_IFACE own_overlay=${OWN_OVERLAY:-none} mesh_peers=$PEERS_BEFORE health_targets='${HEALTH_TARGETS# }' wpad=$WPAD_PREV"
+log "pre-apply: meshd_running=$MESHD_WAS_RUNNING backhaul=$BACKHAUL_IFACE own_overlay=${OWN_OVERLAY:-none} mesh_peers=$PEERS_BEFORE endpoint=$ENDPOINT_BEFORE health_targets='${HEALTH_TARGETS# }' wpad=$WPAD_PREV"
 
 mkdir -p "$BACKUP"
 for c in $UCI_CONFIGS; do
@@ -686,6 +696,7 @@ HAVE_BASELINE=0
 [ "$PEERS_BEFORE" -gt 0 ] && HAVE_BASELINE=1
 [ -n "${HEALTH_TARGETS# }" ] && HAVE_BASELINE=1
 [ -n "$OWN_OVERLAY" ] && HAVE_BASELINE=1
+[ "$ENDPOINT_BEFORE" = 1 ] && HAVE_BASELINE=1
 
 if [ "$NEED_GATE" = 1 ] && [ "$HAVE_BASELINE" = 1 ]; then
 	log "health gate: up to ${HEALTH_TIMEOUT}s for overlay=${OWN_OVERLAY:-none}, a mesh peer, or a ping to:${HEALTH_TARGETS:- (none)}"
@@ -699,7 +710,10 @@ if [ "$NEED_GATE" = 1 ] && [ "$HAVE_BASELINE" = 1 ]; then
 			# apply moved the babel next hop out from under its neighbours.
 			ip -4 -o addr show dev "$BACKHAUL_IFACE" 2>/dev/null | grep -q "inet $OWN_OVERLAY/" || overlay_ok=0
 		fi
-		if [ "$overlay_ok" = 1 ]; then
+		# An endpoint that was open before the apply must open again.
+		endpoint_ok=1
+		[ "$ENDPOINT_BEFORE" = 1 ] && ! meshd_endpoint_open && endpoint_ok=0
+		if [ "$overlay_ok" = 1 ] && [ "$endpoint_ok" = 1 ]; then
 			if [ -n "${HEALTH_TARGETS# }" ]; then
 				# Neighbour LAN .1. This is the L3 proof. A 10.254 ping is
 				# not used here (50m0).
@@ -709,16 +723,31 @@ if [ "$NEED_GATE" = 1 ] && [ "$HAVE_BASELINE" = 1 ]; then
 				# plink is the bar, including when the only route next hop
 				# was an unpingable 10.254.
 				HEALTHY=1; break
+			elif [ "$PEERS_BEFORE" -eq 0 ]; then
+				# A lone node: the overlay address and endpoint above are
+				# all the baseline it had.
+				HEALTHY=1; break
 			elif [ -n "$OWN_OVERLAY" ]; then
 				HEALTHY=1; break
 			fi
 		fi
 		sleep 5
 	done
-	[ "$HEALTHY" = 1 ] || rollback "health check failed after ${HEALTH_TIMEOUT}s (peers_before=$PEERS_BEFORE targets='${HEALTH_TARGETS# }')"
+	[ "$HEALTHY" = 1 ] || rollback "health check failed after ${HEALTH_TIMEOUT}s (peers_before=$PEERS_BEFORE endpoint_before=$ENDPOINT_BEFORE targets='${HEALTH_TARGETS# }')"
 	log "health gate passed"
 else
 	log "health gate skipped (need_gate=$NEED_GATE baseline=$HAVE_BASELINE — fresh/bench node or nothing disruptive applied)"
+fi
+
+# A node whose endpoint was already closed is not rolled back for it, but the
+# result must not read as a clean OK.
+if [ "$MESHD_WAS_RUNNING" = 1 ] && [ "$ENDPOINT_BEFORE" = 0 ]; then
+	i=0
+	while [ "$i" -lt 15 ] && ! meshd_endpoint_open; do sleep 2; i=$((i + 1)); done
+	if ! meshd_endpoint_open; then
+		NOTES="$NOTES; WARNING: meshd has not opened UDP 49737 — no gossip, no gateway; see 'logread -e mjolnir-meshd'"
+		log "WARN: meshd endpoint is closed (it was closed before this apply too)"
+	fi
 fi
 
 # ---- mjolnir-hello reachability probe (non-fatal — optional service) --------

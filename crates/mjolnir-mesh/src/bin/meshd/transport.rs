@@ -736,7 +736,7 @@ impl OuterGuard {
             let out = cmd.wait_with_output().await?;
             anyhow::ensure!(
                 out.status.success(),
-                "nft transport guard: {}",
+                "nft transport guard (needs kmod-nft-socket): {}",
                 String::from_utf8_lossy(&out.stderr)
             );
             std::fs::write(cgroup.join("cgroup.procs"), std::process::id().to_string())

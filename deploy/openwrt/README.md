@@ -67,7 +67,7 @@ deploy/openwrt/install-node.sh --wireless node.env root@<node-ip>  # + (re)run s
 
 It works in two phases. **Stage** (non-disruptive): pushes the binary, init
 scripts, `setup-wireless.sh`, and the applier to `/root/mjolnir-stage`, and
-prefetches the packages (`babeld`, `kmod-tun`, both `wpad` variants) as local
+prefetches the packages (`babeld`, `kmod-tun`, `kmod-nft-socket`, both `wpad` variants) as local
 files — via the node's feeds when it has internet, else from the local
 `deploy/openwrt/pkg-cache/` (auto-filled from any node that *can* fetch; a
 fresh box with no WAN installs entirely from the cache). Each run prunes that
@@ -99,6 +99,12 @@ that list. A router that is not in the inventory yet is not peered by anyone
 else: add its member line, then `update-fleet.sh`. Fresh nodes have no health
 baseline (no `10.254.x` neighbours), so the gate is skipped — there is nothing
 to regress.
+
+`kmod-nft-socket` is **required**. The Edge relay is on by default and its guard
+is an nft `socket cgroupv2` rule. Without the module meshd keeps running and
+babel still routes, but the endpoint never opens: no gossip and no gateway. The
+applier fails before changing anything if it cannot install it, and the health
+gate requires UDP 49737 to reopen when it was open before the apply.
 
 `kmod-tun` is **required** whenever per-peer iroh tunnels run (`lan_tunnels=1` or
 `mode internet`): without it `/dev/net/tun` is absent and a tunnel fails to come
@@ -260,6 +266,41 @@ the client SSID is not membership. `mjolnir-mesh` is the 802.11s backhaul
 mesh id (beaconed; phones do not join it). Full matched-knobs table,
 remaining diffs, and the next-node recipe:
 [`NOTES-dweb-ap3000.md`](NOTES-dweb-ap3000.md).
+
+### Internet from an existing Wi-Fi (travel)
+
+One node can join a Wi-Fi network and carry the whole mesh:
+
+```sh
+deploy/openwrt/join-wifi.sh --scan root@10.42.61.1
+deploy/openwrt/join-wifi.sh root@10.42.61.1 'Network name'          # prompts
+deploy/openwrt/join-wifi.sh --saved root@10.42.61.1 'Network name'  # been here before
+deploy/openwrt/join-wifi.sh --off root@10.42.61.1
+```
+
+The change runs detached and restores the old settings unless the new network
+reaches the internet and the mesh stays up. It uses the 2.4 GHz radio
+(`radio0`); the 5 GHz radio keeps the backhaul. That node's client AP goes off
+unless `--keep-ap`, so clients use the other nodes. A network with a sign-in
+page is rolled back.
+
+- WAN ports are for an internet source. LAN ports are for client devices.
+- Never cable two nodes LAN to LAN. Every node uses the same gateway MAC, so the
+  bridges see their own address come back (`received packet with own address`).
+- A node's `10.42.x` can change when it first hears the rest of the mesh and
+  another node already owns that `/24`. Trust the node id, not the address.
+- A Mac cabled to one node but online through Wi-Fi sends the other nodes'
+  addresses to Wi-Fi. Bind them to the cable in `~/.ssh/config`:
+
+  ```
+  Host 10.42.*
+      User root
+      BindInterface en19
+  ```
+
+Travelling nodes get their own installation file (`fleet.d/travel.conf`, group
+`travel`), used with `LIGHTNING_FLEET=travel`. At home, run the default rollout
+so their peer lists go back to the house.
 
 ### Secrets
 
