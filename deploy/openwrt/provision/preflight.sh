@@ -32,7 +32,7 @@ CACHE="$OW/pkg-cache"
 if [ "$NO_WIRELESS" = 0 ]; then
 	[ -f "$WIRELESS" ] || { echo "missing wireless env $WIRELESS" >&2; exit 1; }
 fi
-need="babeld kmod-tun wpad-mesh-mbedtls wpad-basic-mbedtls hostapd-common libatomic1 iperf3"
+need="babeld kmod-tun kmod-nft-socket wpad-mesh-mbedtls wpad-basic-mbedtls hostapd-common libatomic1 iperf3"
 for p in $need; do
 	found=0
 	for f in "$CACHE/$p"-[0-9]*.apk "$CACHE/$p"_*.ipk; do

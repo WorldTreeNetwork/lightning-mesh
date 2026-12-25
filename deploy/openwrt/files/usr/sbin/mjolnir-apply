@@ -338,6 +338,15 @@ if ! pkg_ensure babeld; then
 	exit 1
 fi
 
+# 1b. kmod-nft-socket: meshd's relay guard uses `socket cgroupv2`. The Edge
+#     relay is on by default, and without this module meshd never opens its
+#     endpoint: no gossip and no gateway, while the 802.11s link and the health
+#     gate still look fine (found 2026-12-25 on the travel routers).
+if ! pkg_ensure kmod-nft-socket; then
+	write_result "FAILED: kmod-nft-socket install failed (no prefetched package, feeds unreachable) — nothing was changed"
+	exit 1
+fi
+
 # 2. kmod-tun — required for iroh tunnels (lan_tunnels=1 / mode internet).
 #    Non-fatal: warn and carry on, same as install-node.sh always did.
 if ! pkg_ensure kmod-tun; then

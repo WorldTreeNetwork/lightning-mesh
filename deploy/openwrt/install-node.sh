@@ -172,7 +172,7 @@ STAGE=/root/mjolnir-stage
 # wpad-basic is rollback fuel. hostapd-common is the exact revision wpad-mesh
 # pins (a stock 25.12 image ships an older one). libatomic1 is the offline
 # dep of libiperf3 that the target index does not always locate.
-PKGS="babeld kmod-tun wpad-mesh-mbedtls wpad-basic-mbedtls hostapd-common libatomic1 iperf3"
+PKGS="babeld kmod-tun kmod-nft-socket wpad-mesh-mbedtls wpad-basic-mbedtls hostapd-common libatomic1 iperf3"
 # Drivers for every supported USB dongle ride along on every node (fleet
 # plug-and-play: a dongle plugged in the FIELD needs no download). The table
 # in files/usr/sbin/mjolnir-dongle is the single source of truth.
