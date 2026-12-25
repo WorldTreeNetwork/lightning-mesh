@@ -216,7 +216,7 @@ fn decode_seed(text: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut seed = [0u8; 32];
-    for (out, pair) in seed.iter_mut().zip(bytes.chunks_exact(2)) {
+    for (out, pair) in seed.iter_mut().zip(bytes.as_chunks::<2>().0) {
         *out = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     Some(seed)

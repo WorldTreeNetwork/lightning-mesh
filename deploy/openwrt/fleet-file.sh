@@ -230,6 +230,25 @@ fleet_render_peers() {
 	ssh -o BatchMode=yes -o ConnectTimeout=6 "$3" 'sh -s' <<<"$script"
 }
 
+# Restart meshd on ssh host $1 and wait for its endpoint (UDP 49737, hex C249).
+# The restart drops the routes for ~20 s, and the SSH session often rides one of
+# them, so it runs detached and this polls. Status 1 when it has not come back.
+fleet_restart_meshd() {
+	local host="$1" deadline
+	ssh -o BatchMode=yes -o ConnectTimeout=8 "$host" \
+		'/etc/init.d/mjolnir-meshd enable; (sleep 1; /etc/init.d/mjolnir-meshd restart) </dev/null >/dev/null 2>&1 &' \
+		|| return 1
+	# Long enough that the old process is gone and its socket is not counted.
+	sleep 8
+	deadline=$(($(date +%s) + ${FLEET_RESTART_TIMEOUT:-120}))
+	while [ "$(date +%s)" -lt "$deadline" ]; do
+		ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" \
+			"cat /proc/net/udp6 /proc/net/udp | awk '\$2 ~ /:C249\$/ { f = 1 } END { exit !f }'" 2>/dev/null && return 0
+		sleep 3
+	done
+	return 1
+}
+
 # Build a small host formatter against the library, so the displayed reference
 # is router_ula's Rust Display, never a shell reimplementation of its hash.
 # The temporary Cargo project and its build output stay outside the checkout.

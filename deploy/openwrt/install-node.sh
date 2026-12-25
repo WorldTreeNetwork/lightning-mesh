@@ -466,8 +466,8 @@ case "$RES" in
 			echo ">> mjolnir-meshd start is the next step in update-fleet.sh"
 		else
 			echo ">> starting mjolnir-meshd on $HOST"
-			ssh -o BatchMode=yes -o ConnectTimeout=8 "$HOST" \
-				'/etc/init.d/mjolnir-meshd enable; /etc/init.d/mjolnir-meshd restart'
+			fleet_restart_meshd "$HOST" \
+				|| echo "WARNING: meshd has not opened UDP 49737 yet; a fresh box can need a minute. Check: logread -e mjolnir-meshd" >&2
 		fi
 		cat <<EOF
 >> done on $HOST.

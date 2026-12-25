@@ -23,9 +23,13 @@ import { fileURLToPath } from 'node:url';
 // unreachable" means the process is really gone.
 
 const PORT = Number(process.env.HELLO_TLS_SMOKE_PORT ?? 8790);
-// tls.rs accepts only names whose first label is 16 base32 characters; the
-// rest is arbitrary test data.
-const NAME = 'abcdefghijklmnop.frontdesk.test';
+// hello derives its TLS name from the node key, the guild and the zone, and
+// serves no other. Seed and guild are the fixtures of https_front_desk.rs
+// (RFC 8032 test 1, never a real node), so the labels are the ones pinned there.
+const NODE_SEED = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60';
+const GUILD_ID = '11'.repeat(32);
+const ZONE = 'frontdesk.test';
+const NAME = `c5vttf3657cgyshy.qevsfcwk.${ZONE}`;
 const ORIGIN = `https://${NAME}:${PORT}`;
 const DAY = 86_400;
 
@@ -55,8 +59,12 @@ async function startServer() {
 			join(work, 'tls.key'),
 			'--tls-bind',
 			`127.0.0.1:${PORT}`,
-			'--tls-name',
-			NAME,
+			'--node-secret',
+			join(work, 'secret'),
+			'--house-guild-file',
+			join(work, 'house-guild-id'),
+			'--https-zone',
+			ZONE,
 			'--static-root',
 			staticRoot,
 			'--directory-file',
@@ -142,6 +150,8 @@ test.beforeAll(async () => {
 	staticRoot = join(work, 'static');
 	cpSync(join(webRoot, 'build'), staticRoot, { recursive: true });
 	mkdirSync(join(work, 'pending'));
+	writeFileSync(join(work, 'secret'), `${NODE_SEED}\n`);
+	writeFileSync(join(work, 'house-guild-id'), GUILD_ID);
 	execFileSync(
 		'openssl',
 		[

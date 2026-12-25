@@ -114,8 +114,12 @@ while IFS='|' read -r -u3 name addr node_id model notes _group; do
 	if [ "$STAGE_ONLY" = 0 ]; then
 		echo ">> $name: rendering this group's peer set and starting meshd"
 		fleet_render_peers "$CONF" "$node_id" "root@$dial"
-		ssh -o BatchMode=yes -o ConnectTimeout=8 "root@$dial" \
-			'/etc/init.d/mjolnir-meshd enable; /etc/init.d/mjolnir-meshd restart'
+		if ! fleet_restart_meshd "root@$dial"; then
+			echo ">> ROLLOUT HALTED at $name: meshd did not reopen UDP 49737 after its restart."
+			echo ">>   ssh root@$dial 'logread -e mjolnir-meshd | tail -40'"
+			echo ">> Already updated this run: ${UPDATED[*]:-none}. Re-running is safe (idempotent)."
+			exit 1
+		fi
 	fi
 
 	# Post-check beyond the node's own health gate: it still routes the mesh.
