@@ -23,6 +23,9 @@
 # crates/mjolnir-apply/src/uplink.rs has no command-line caller yet.
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=ssh-cable.sh
+source "$DIR/ssh-cable.sh"
+fleet_use_cable
 R=/tmp/mjolnir-join
 MODE=join RADIO=radio0 KEEP_AP=0 PW_FILE="" PW_MODE=prompt POS=()
 usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }

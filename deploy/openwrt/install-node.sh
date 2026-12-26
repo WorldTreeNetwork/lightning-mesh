@@ -95,6 +95,8 @@ pkg_cache_prune() {
 		[[ "$base" =~ ^(.+)-([0-9].*)$ ]] || continue
 		name="${BASH_REMATCH[1]}"
 		[ "$name" = kernel ] && continue
+		# Pruned as a set below, never one by one.
+		case " $WPAD_SET " in *" $name "*) continue ;; esac
 		n=0
 		for old in "${names[@]+"${names[@]}"}"; do
 			[ "$old" = "$name" ] && n=1 && break
@@ -128,6 +130,7 @@ pkg_cache_prune() {
 			fi
 		done
 	done
+	wpad_set_prune "$dir"
 }
 
 # After a prune, drop staged package files the cache no longer keeps so the
@@ -157,6 +160,11 @@ rm -f /tmp/mjolnir-cache-keep"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=fleet-file.sh
 source "$DIR/fleet-file.sh"
+# shellcheck source=pkg-set.sh
+source "$DIR/pkg-set.sh"
+# shellcheck source=ssh-cable.sh
+source "$DIR/ssh-cable.sh"
+fleet_use_cable
 CONF="$(fleet_conf "$DIR")"
 BIN="${MJOLNIR_MESHD_BIN:-$DIR/mjolnir-meshd-aarch64}"
 TXN_BIN="${MJOLNIR_TXN_BIN:-$DIR/mjolnir-txn-aarch64}"
@@ -251,6 +259,7 @@ echo ">> prefetching packages on the node ($PKGS)"
 # Embassy) otherwise sits in `apk fetch` until every mirror times out, and
 # pkg_ensure treats an installed name as done. A package that is neither
 # staged nor installed gets one bounded fetch: these images have no timeout(1).
+WPAD_CACHED="$(wpad_set_version "$PKG_CACHE")"
 MISSING=$(ssh "$HOST" "
 cd $STAGE/pkgs
 pkg_installed() {
@@ -299,6 +308,17 @@ if [ \"\$need_fetch\" = 1 ]; then
 		fi
 	done
 fi
+# The three wpad packages must share one revision. The fetches above skip what
+# is staged or installed, so a newer feed can leave a mixed set: refetch all.
+whole=''
+for f in hostapd-common-[0-9]*.apk; do
+	v=\"\${f#hostapd-common-}\"
+	[ -f \"wpad-basic-mbedtls-\$v\" ] && [ -f \"wpad-mesh-mbedtls-\$v\" ] && whole=1
+done
+if [ -z \"\$whole\" ] && [ '$WPAD_CACHED' = '' ] && command -v apk >/dev/null 2>&1; then
+	[ \"\$need_fetch\" = 1 ] || run_bounded apk update || true
+	run_bounded apk fetch -o . $WPAD_SET || true
+fi
 echo \"\$missing\"")
 
 # Top up the node's stage from the local cache: push EVERY cached file the
@@ -346,6 +366,8 @@ mkdir -p "$PKG_CACHE"
 if scp -O "$HOST:$STAGE/pkgs/*" "$PKG_CACHE/" 2>/dev/null; then
 	pkg_cache_prune "$PKG_CACHE"
 	pkg_cache_trim_stage "$PKG_CACHE" "$HOST" "$STAGE"
+	[ -n "$(wpad_set_version "$PKG_CACHE")" ] \
+		|| echo "   WARN: the cache has no matching hostapd-common + wpad set; an offline fresh box cannot be installed from it" >&2
 else
 	echo ">> package pull-back failed; node's stage left as staged"
 fi

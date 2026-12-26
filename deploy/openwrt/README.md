@@ -73,7 +73,9 @@ files — via the node's feeds when it has internet, else from the local
 fresh box with no WAN installs entirely from the cache). Each run prunes that
 cache: opkg `*.ipk` files go, kernel and `kmod-*` files keep only the newest
 kernel release in the cache, and every other package keeps its newest
-version. **Apply** (detached):
+version. `hostapd-common`, `wpad-basic` and `wpad-mesh` are kept as one set of
+the same revision, because each `wpad` pins its exact `hostapd-common`
+(`pkg-set.sh`). **Apply** (detached):
 `mjolnir-apply` runs on the node under `setsid`, so the SSH session dying
 mid-wifi-bounce doesn't matter. It snapshots configs/binary/wpad, applies
 idempotently (the `wpad-basic`→`wpad-mesh` swap is **skipped once done** — 
@@ -290,13 +292,9 @@ page is rolled back.
 - A node's `10.42.x` can change when it first hears the rest of the mesh and
   another node already owns that `/24`. Trust the node id, not the address.
 - A Mac cabled to one node but online through Wi-Fi sends the other nodes'
-  addresses to Wi-Fi. Bind them to the cable in `~/.ssh/config`:
-
-  ```
-  Host 10.42.*
-      User root
-      BindInterface en19
-  ```
+  addresses to Wi-Fi. The fleet tools find the cable and use it
+  (`ssh-cable.sh`; `FLEET_CABLE_IFACE=none` turns that off). For your own
+  `ssh`, add `-o BindInterface=<cable>`.
 
 Travelling nodes get their own installation file (`fleet.d/travel.conf`, group
 `travel`), used with `LIGHTNING_FLEET=travel`. At home, run the default rollout

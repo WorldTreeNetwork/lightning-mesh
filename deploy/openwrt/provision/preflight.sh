@@ -44,6 +44,14 @@ for p in $need; do
 	fi
 done
 
+# shellcheck source=../pkg-set.sh
+source "$OW/pkg-set.sh"
+if ls "$CACHE"/hostapd-common-[0-9]*.apk >/dev/null 2>&1 && [ -z "$(wpad_set_version "$CACHE")" ]; then
+	echo "package cache has $WPAD_SET from different revisions; the offline wpad swap would fail" >&2
+	echo "run update-fleet.sh with a node that has internet to refetch them together" >&2
+	exit 1
+fi
+
 provision_ssh "$HOST" 'sh -s' <<'EOF'
 set -e
 [ -f /etc/openwrt_release ] || { echo "not OpenWrt: /etc/openwrt_release missing" >&2; exit 1; }

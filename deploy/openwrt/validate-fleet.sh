@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fleet-wide post-rollout validation: build stamp, effective backhaul address
-# vs the inventory, backhaul /32 claim convergence (pt9), and collision events.
+# Fleet-wide post-rollout validation: build stamp, node id vs the inventory,
+# meshd endpoint, claim convergence (pt9), and collision events.
 # Read-only; safe to run any time. Pairs with update-fleet.sh.
 #
 # Lessons baked in (learned the hard way during the pt9 rollout):
@@ -19,6 +19,9 @@ set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=fleet-file.sh
 source "$DIR/fleet-file.sh"
+# shellcheck source=ssh-cable.sh
+source "$DIR/ssh-cable.sh"
+fleet_use_cable
 CONF="$(fleet_conf "$DIR")"
 
 FLEET=0 FAIL=0
@@ -38,12 +41,17 @@ while IFS='|' read -r -u3 name addr node_id model notes _group; do
 		L=$(logread 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g")
 		echo "peer /32 claims seen: $(echo "$L" | grep "received peer subnet claim" | grep -o "cidr=10\.254\.[0-9.]*/32" | sort -u | wc -l | tr -d " ")"
 		echo "backhaul collisions:  $(echo "$L" | grep -c "collision lost" | tr -d " ")"
-		echo "babel routes:         $(ip -4 route | grep 'dev br-mesh' | grep -c '^10\.42\.' | tr -d ' ')"
+		awk "\$2 ~ /:C249\$/ { f = 1 } END { exit !f }" /proc/net/udp6 && echo "endpoint: open" || echo "endpoint: CLOSED"
+		echo "babel routes:         $(ip -4 route | grep "dev br-mesh" | grep -c "^10\.42\." | tr -d " ")"
 	' 2>/dev/null) || { echo "  UNREACHABLE"; FAIL=1; continue; }
 	echo "$out" | sed 's/^/  /'
-	echo "$out" | grep -q "backhaul: $addr/" || {
-		echo "  !! effective backhaul differs from inventory ($addr) —"
-		echo "  !! either a pt9 re-derivation (update fleet-nodes.conf) or a real problem"
+	# 10.254 is no longer assigned, so identity is the node id, not an address.
+	echo "$out" | grep -qi "node id: *$node_id" || {
+		echo "  !! a different node answered at $dial — fix the inventory address (fleet-scan.sh)"
+		FAIL=1
+	}
+	echo "$out" | grep -q "endpoint: open" || {
+		echo "  !! meshd has not opened UDP 49737: no gossip, no gateway"
 		FAIL=1
 	}
 done 3< "$CONF"

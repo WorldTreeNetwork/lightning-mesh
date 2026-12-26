@@ -1,0 +1,8 @@
+#!/bin/bash
+# On PATH only while ssh-cable.sh found a mesh cable. See that file.
+for arg in "$@"; do
+	case "$arg" in
+		10.42.*|*@10.42.*) exec "$FLEET_SCP_BIN" -o "BindInterface=$FLEET_CABLE_IFACE" "$@" ;;
+	esac
+done
+exec "$FLEET_SCP_BIN" "$@"

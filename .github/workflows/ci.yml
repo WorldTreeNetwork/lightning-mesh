@@ -55,6 +55,8 @@ jobs:
         run: sh deploy/openwrt/provision/health-gate.test.sh
       - name: Join Wi-Fi
         run: sh deploy/openwrt/provision/join-wifi.test.sh
+      - name: Fleet tools
+        run: bash deploy/openwrt/provision/fleet-tools.test.sh
       - name: Fleet file
         run: bash deploy/openwrt/fleet-file.sh
 

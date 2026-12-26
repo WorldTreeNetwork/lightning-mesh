@@ -14,6 +14,9 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=fleet-file.sh
 source "$DIR/fleet-file.sh"
+# shellcheck source=ssh-cable.sh
+source "$DIR/ssh-cable.sh"
+fleet_use_cable
 CONF="$(fleet_conf "$DIR")"
 OUT="$(fleet_reach_file)"
 mkdir -p "$(dirname "$OUT")"
@@ -22,7 +25,7 @@ hits="$(mktemp)"
 cands="$(mktemp)"
 trap 'rm -f "$hits" "$cands"' EXIT
 
-declare -A seen=()
+if command -v ip >/dev/null 2>&1; then
 # IPv4 neighbors.
 ip -4 neigh show 2>/dev/null | while read -r ip _rest; do
 	case "$ip" in
@@ -52,6 +55,10 @@ ip -6 neigh show 2>/dev/null | while read -r ip dev iface _rest; do
 			;;
 	esac
 done >>"$cands"
+else
+	# macOS. IPv4 only: the inventory fallbacks below cover routed nodes.
+	arp -an 2>/dev/null | awk '$4 ~ /:/ { gsub(/[()]/, "", $2); print $2 }' >"$cands"
+fi
 
 while IFS='|' read -r name addr node_id _model _notes _group; do
 	[ "$(fleet_kind "$name" "$addr" "$node_id")" = member ] || continue
@@ -66,11 +73,11 @@ done <"$CONF" >>"$cands"
 n=0
 while IFS= read -r addr; do
 	[ -n "$addr" ] || continue
-	[ -n "${seen[$addr]+x}" ] && continue
-	seen[$addr]=1
 	n=$((n + 1))
 	[ "$n" -le 80 ] || break
-	body="$(curl -g -m 2 -sf "http://${addr}/api/node" 2>/dev/null || true)"
+	bind=()
+	case "$addr" in 10.42.*) [ -z "${FLEET_CABLE_IFACE:-}" ] || bind=(--interface "$FLEET_CABLE_IFACE") ;; esac
+	body="$(curl ${bind[@]+"${bind[@]}"} -g -m 2 -sf "http://${addr}/api/node" 2>/dev/null || true)"
 	[ -n "$body" ] || continue
 	python3 - "$addr" "$body" >>"$hits" <<'PY' || true
 import json, sys
@@ -84,7 +91,7 @@ name = str(value.get("name") or "").strip()
 if len(nid) == 64 and all(c in "0123456789abcdef" for c in nid):
     print(f"{nid}\t{name}\t{addr}")
 PY
-done <"$cands"
+done < <(awk '!seen[$0]++' "$cands")
 
 python3 - "$OUT" "$hits" <<'PY'
 import json, sys

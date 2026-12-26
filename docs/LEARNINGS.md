@@ -2,6 +2,8 @@
 
 Append-only. One line per hard-won fact. Dated, with a file reference.
 
+- 2026-12-25 — Fault injection for the endpoint gate: install a wrapper as `MJOLNIR_MESHD_BIN` that execs the real meshd with a failing `nft` first on PATH. Routes and pings stay up, UDP 49737 never opens, and the apply rolls back. Done live on wr3000s-bench. (`deploy/openwrt/files/usr/sbin/mjolnir-apply`)
+- 2026-12-25 — `hostapd-common`, `wpad-basic` and `wpad-mesh` must be cached at one revision. Pruning each name to its own newest left a mix that cannot swap offline (je3u). (`deploy/openwrt/pkg-set.sh`)
 - 2026-12-25 — The Edge relay default (`02ea890`) made meshd's nft `socket cgroupv2` guard run on every node, and it needs `kmod-nft-socket`. Without it meshd stays up and babel still routes, but UDP 49737 never opens: no gossip, no gateway. The nft error only says `No such file or directory`. The apply gate passed because it looked at pings and stations. (`deploy/openwrt/files/usr/sbin/mjolnir-apply`, `crates/mjolnir-mesh/src/bin/meshd/transport.rs`, tr3000, wr3000s-bench)
 - 2026-12-25 — Restarting meshd drops the overlay routes for about 20 s. An SSH session that issues the restart over one of them can time out after the restart succeeded, which ended a rollout with no message. Restart detached, then poll UDP 49737. (`deploy/openwrt/fleet-file.sh` `fleet_restart_meshd`)
 - 2026-12-25 — `iwinfo radio0 scan` hears nothing when that radio has only a station. `ubus call iwinfo scan '{"device":"radio0"}'` works in every mode. (`deploy/openwrt/join-wifi.node.sh`)

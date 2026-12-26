@@ -34,6 +34,9 @@ export MJOLNIR_FLEET_ROLLOUT=1
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=fleet-file.sh
 source "$DIR/fleet-file.sh"
+# shellcheck source=ssh-cable.sh
+source "$DIR/ssh-cable.sh"
+fleet_use_cable
 CONF="$(fleet_conf "$DIR")"
 if [ ! -f "$DIR/mjolnir-hello-aarch64" ]; then
 	echo "WARNING: $DIR/mjolnir-hello-aarch64 is missing. This rollout will not ship the front desk." >&2
